@@ -6,6 +6,10 @@ using System.Linq;
 namespace DLE.Dispatch
 {
     /// <summary>
+    /// DORMANT in 0.8 (owner, 2026-10-31): only the sign-request route feeds this tray
+    /// and that route sleeps behind Settings.DeskSignatures. Idle cost: one early-outed
+    /// UnackedCount per 5s state poll. Wakes with the 0.9 desk.
+    ///
     /// The Desk's fax tray (#225, Desk v20): reply faxes from consignee stations (and
     /// later, phone call slips) queue here with a delivery delay and print when the
     /// board polls. Verdicts are computed AT DELIVERY, not at request time, so a reply
@@ -100,6 +104,7 @@ namespace DLE.Dispatch
 
         public static int UnackedCount()
         {
+            lock (_items) if (_items.Count == 0) return 0; // dormant tray: free per poll
             Mature();
             lock (_items) return _items.Count(i => i.Matured && !i.Acked);
         }

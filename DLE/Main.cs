@@ -138,6 +138,13 @@ namespace DLE
                     SafeRestore("jobs", () => DleJobStore.RestoreFrom(data));
                     SafeRestore("taken-order reconcile", () => Dispatch.DispatchLifecycle.ReconcileTakenOrders());
                     SafeRestore("assignments", () => AssignmentStore.Instance.LoadFrom(data));
+                    // Read-only board (0.8): a save written with the lock ON would strand
+                    // the world: crews can't take jobs and there is no button to unlock.
+                    if (!Settings.BoardControls && AssignmentStore.Instance.LockEnabled)
+                    {
+                        AssignmentStore.Instance.LockEnabled = false;
+                        LogAlways("[Dispatch] assignment lock forced OFF: board controls are disabled.");
+                    }
                     SafeRestore("logistics board", () => LogisticsBoard.Instance.LoadFrom(data));
                     SafeRestore("packets", () => Dispatch.PacketStore.Instance.LoadFrom(data));
                     // The fax tray is session paper: a fresh world starts with an empty

@@ -4,6 +4,10 @@ using System.Collections.Generic;
 namespace DLE.Dispatch
 {
     /// <summary>
+    /// DORMANT in 0.8 (owner, 2026-10-31): the read-only board never calls the packet
+    /// routes and mutations are refused while Settings.BoardControls is off. Idle cost:
+    /// save/load of an empty dictionary. Wakes with the 0.9 desk manifests.
+    ///
     /// Draft packets (Desk v10, #225): a packet is an ordered run of booklets. A filed
     /// booklet rides as its job id; an unfiled one rides as the board's own draft blob,
     /// which the server stores without reading: the skin is still moving, so the server
