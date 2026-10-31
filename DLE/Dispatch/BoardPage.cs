@@ -417,7 +417,7 @@ border-radius:8px;padding:9px 13px;font-size:12.5px;box-shadow:0 6px 18px rgba(0
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\'':'&#39;'}[c]));
-let options=[],lockOn=false,expanded=new Set(),pickOpen=new Set(),pickers={},last={},lastJobs=[];
+let options=[],lockOn=false,signOn=false,expanded=new Set(),pickOpen=new Set(),pickers={},last={},lastJobs=[];
 // Shell state: which lens, which surface inside Logistics, what the inspector shows.
 let lens='logi',surface='map',dockMode='hint',haulSel=null;
 // Job maker state: the picked cars, the compatible-car set for the chosen cargo,
@@ -542,6 +542,7 @@ async function refresh(){
  if(last.crews!==cKey){last.crews=cKey;
   $('crewNames').innerHTML=(crews||[]).map(n=>`<option>${esc(n)}</option>`).join('')}
  lockOn=!!state.lockEnabled;
+ signOn=!!state.signatures;
  // The lock is what pauses the director, so the button says so: locked means the
  // director is off and the only work on offer is what dispatch has handed out.
  $('bLock').textContent='DIRECTOR '+(lockOn?'OFF':'ON');
@@ -672,7 +673,7 @@ function jobDetail(x){
    <button class='mini' data-act='unassign' data-id='${esc(x.id)}' title='Clear assignment'>Unassign</button>
    <button class='mini danger' data-act='delhaul' data-id='${esc(x.id)}' title='Delete this haul; its supply returns to the pile'>×</button>
   </div>
-  ${x.logi?'':`<div style='display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:9px'>
+  ${(x.logi||!signOn)?'':`<div style='display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:9px'>
    <span class='loadpill ${x.sign==='signed'?'yes':'no'}'>${esc((x.sign||'signed').toUpperCase())}</span>
    ${x.signedBy?`<span class='meta'>by ${esc(x.signedBy)}</span>`:''}
    ${x.signReason?`<span class='meta'>· ${esc(x.signReason)}</span>`:''}

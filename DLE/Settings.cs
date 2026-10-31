@@ -26,6 +26,11 @@ namespace DLE
         [Draw("Board port")]
         public int BoardPort = 7246;
 
+        // 0.9 paperwork shipped dark (owner, 2026-10-31): the sign desk has no home
+        // until the 0.9 desk UI. Off = hauls skip signatures and play like 0.7.
+        [Draw("Desk signatures (0.9 paperwork preview)")]
+        public bool DeskSignatures = false;
+
         [Draw("Verbose logging")]
         public bool VerboseLogging = false;
 
