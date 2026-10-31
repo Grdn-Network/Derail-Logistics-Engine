@@ -445,6 +445,8 @@ namespace DLE.Dispatch
                     && path.EndsWith("/sign-request", StringComparison.Ordinal))
                 {
                     if (!Main.IsHostOrSingleplayer()) { Json(ctx, 403, new { error = "host only" }); return; }
+                    if (!Main.Settings.DeskSignatures)
+                    { Json(ctx, 409, new { error = "signatures are off (0.9 paperwork); enable Desk signatures in mod settings" }); return; }
                     var sSeg = path.Split('/');
                     if (sSeg.Length < 6) { Json(ctx, 400, new { error = "bad job id" }); return; }
                     var sJobId = Uri.UnescapeDataString(sSeg[4]);
@@ -465,6 +467,8 @@ namespace DLE.Dispatch
                     && path.EndsWith("/amend", StringComparison.Ordinal))
                 {
                     if (!Main.IsHostOrSingleplayer()) { Json(ctx, 403, new { error = "host only" }); return; }
+                    if (!Main.Settings.DeskSignatures)
+                    { Json(ctx, 409, new { error = "signatures are off (0.9 paperwork); enable Desk signatures in mod settings" }); return; }
                     var aSeg = path.Split('/');
                     if (aSeg.Length < 6) { Json(ctx, 400, new { error = "bad job id" }); return; }
                     var aJobId = Uri.UnescapeDataString(aSeg[4]);
@@ -879,7 +883,10 @@ namespace DLE.Dispatch
                         // Unsigned paper cannot go to a crew while dispatch is on duty
                         // (#225): the consignee signs first. Away mode (lock off) and
                         // pre-desk paper (null state) skip the sign desk entirely.
-                        if (AssignmentStore.Instance.LockEnabled &&
+                        // Knob off stands the gate down too: a save written while
+                        // signatures were on still holds "unsigned" paper.
+                        if (Main.Settings.DeskSignatures &&
+                            AssignmentStore.Instance.LockEnabled &&
                             StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(jobId, out var signDef) &&
                             signDef?.signState != null && signDef.signState != "signed")
                         { Json(ctx, 409, new { error = $"{jobId} is {signDef.signState}; fax the consignee for a signature first" }); return; }
@@ -1432,6 +1439,7 @@ namespace DLE.Dispatch
             modVersion = Main.ModEntry?.Info?.Version,
             lockEnabled = AssignmentStore.Instance.LockEnabled,
             gameTime = GameTimeText(),
+            signatures = Main.Settings.DeskSignatures,
             inboxUnacked = DeskInbox.UnackedCount(),
             stationCount = EconomyState.Instance.Facilities.Count,
             jobCount = StaticDirectHaulJobDefinition.jobDefinitions.Count,
@@ -1793,6 +1801,7 @@ namespace DLE.Dispatch
         /// Director and away-mode paper never passes here and stays null = signed.</summary>
         private static void MarkUnsigned(string jobId)
         {
+            if (!Main.Settings.DeskSignatures) return; // knob off: paper stays null = signed
             if (jobId != null && StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(jobId, out var def) && def != null)
                 def.signState = "unsigned";
         }
