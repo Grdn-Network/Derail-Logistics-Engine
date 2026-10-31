@@ -259,7 +259,8 @@ border-radius:8px;padding:9px 13px;font-size:12.5px;box-shadow:0 6px 18px rgba(0
 .deskNote{width:100%;min-height:44px;background:#0d0f1a;border:1px solid #262a3d;border-radius:3px;color:#d6dbec;font:500 12px Inter,sans-serif;padding:6px 8px;resize:vertical}
 @keyframes tin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(max-width:1080px){body{overflow:auto}}
-</style></head><body>
+body.ro [data-act='lock'],body.ro [data-act='fax'],body.ro [data-act='assign'],body.ro [data-act='unassign'],body.ro [data-act='delhaul'],body.ro [data-act='take'],body.ro [data-act='load'],body.ro [data-act='unload'],body.ro [data-act='complete'],body.ro [data-act='loadPicked'],body.ro [data-act='pickAuto'],body.ro [data-act='signReq'],body.ro [data-act='amend'],body.ro [data-act='saveNote'],body.ro [data-act='spawnHaul'],body.ro [data-act='spawnHaulLoad'],body.ro [data-act='jmAddLine'],body.ro [data-act='jmDelLine'],body.ro [data-act='jmClear'],body.ro [data-act='jmOpen'],body.ro .crew,body.ro .deskNote{display:none!important}
+</style></head><body class='ro'>
 <div id='app'>
 <header id='topbar'>
  <div class='brand'>DLE</div>
@@ -274,6 +275,7 @@ border-radius:8px;padding:9px 13px;font-size:12.5px;box-shadow:0 6px 18px rgba(0
  <span class='pill pal' id='chipStarve' style='display:none'></span>
  <span class='pill pal' id='chipInbox' data-act='inboxRead' style='display:none;cursor:pointer' title='reply faxes in the tray: click to read and clear'></span>
  <span class='chip' id='chipClock' title='in-game time'></span>
+ <span class='pill pal' id='chipRo' style='display:none' title='Board controls are off: pure data display while the AI dispatches. Enable Board controls in mod settings.'>DEBUG VIEW</span>
  <span class='chip' id='chipVer'></span>
  <span class='pill pld' id='chipBoost' title='Global productivity from city consumption: keep the cities fed and every industry speeds up'></span>
  <span class='pill pal' id='chipMachines' style='display:none' title='Stations on their last machine: ship replacements or they crawl'></span>
@@ -417,7 +419,8 @@ border-radius:8px;padding:9px 13px;font-size:12.5px;box-shadow:0 6px 18px rgba(0
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\'':'&#39;'}[c]));
-let options=[],lockOn=false,signOn=false,expanded=new Set(),pickOpen=new Set(),pickers={},last={},lastJobs=[];
+let options=[],lockOn=false,signOn=false,roOn=true,expanded=new Set(),pickOpen=new Set(),pickers={},last={},lastJobs=[];
+const MUT=new Set(['lock','fax','assign','unassign','delhaul','take','load','unload','complete','loadPicked','pickAuto','signReq','amend','saveNote','spawnHaul','spawnHaulLoad','jmAddLine','jmDelLine','jmClear','inboxRead']);
 // Shell state: which lens, which surface inside Logistics, what the inspector shows.
 let lens='logi',surface='map',dockMode='hint',haulSel=null;
 // Job maker state: the picked cars, the compatible-car set for the chosen cargo,
@@ -543,6 +546,9 @@ async function refresh(){
   $('crewNames').innerHTML=(crews||[]).map(n=>`<option>${esc(n)}</option>`).join('')}
  lockOn=!!state.lockEnabled;
  signOn=!!state.signatures;
+ roOn=!state.controls;
+ document.body.classList.toggle('ro',roOn);
+ $('chipRo').style.display=roOn?'':'none';
  // The lock is what pauses the director, so the button says so: locked means the
  // director is off and the only work on offer is what dispatch has handed out.
  $('bLock').textContent='DIRECTOR '+(lockOn?'OFF':'ON');
@@ -1469,7 +1475,9 @@ async function afterCreate(jobId,forceTake){
     toast(f.ok?'booklet faxed to '+crew:'fax failed: '+(f.message||''),!f.ok)}}
  }catch(e){}}
 document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el)return;
- const fn=actions[el.dataset.act];if(fn)fn(el.dataset.id,el)});
+ const a=el.dataset.act;
+ if(roOn&&MUT.has(a)){toast('board is read-only: pure data display until controls return',true);return}
+ const fn=actions[a];if(fn)fn(el.dataset.id,el)});
 function originChanged(){const o=$('hOrigin').value;
  if(o!==jmStation){jmStation=o;jmSelSet.clear();jmCompat=null;jmYardData=null;yardKey='';jmSheet='ALL';
   jmLines=[];jmDest=null;jmDestPicked=false;renderManifest();syncSelUi();renderYard();renderStationBar();pollYard(true)}

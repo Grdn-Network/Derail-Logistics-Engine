@@ -6,6 +6,9 @@ using System.Linq;
 namespace DLE.Economy
 {
     /// <summary>
+    /// DORMANT in 0.8 (owner, 2026-10-31): computed only on GET /api/v1/orders and the
+    /// current board never requests it. Zero idle cost. Wakes with the 0.9 desk phone.
+    ///
     /// The order spike (Desk v10): what each factory is short on toward its next
     /// batch, derived on demand from stock, recipes, live hauls and shippable supply.
     /// Nothing is stored and no balance changes here: a slip is a reading, not an

@@ -373,6 +373,12 @@ namespace DLE.Dispatch
                 if (!ctx.Request.IsLocal && path.StartsWith("/api/", StringComparison.Ordinal) && !Authorized(ctx))
                 { Json(ctx, 401, new { error = "password required" }); return; }
 
+                // 0.8 read-only board: with controls off the AI runs the valley and the
+                // page only watches. One gate here covers every mutating route; hiding
+                // buttons in the page is cosmetic, this is the actual wall.
+                if (method != "GET" && !Main.Settings.BoardControls)
+                { Json(ctx, 403, new { error = "board is read-only (data display); enable Board controls in mod settings" }); return; }
+
                 // Poll payloads cache for 2 seconds AFTER auth: N open board tabs cost
                 // the main thread the same as one (the lag meter priced this per tab).
                 // Any mutation drops the cache first, so the board's immediate refresh
@@ -1439,6 +1445,7 @@ namespace DLE.Dispatch
             modVersion = Main.ModEntry?.Info?.Version,
             lockEnabled = AssignmentStore.Instance.LockEnabled,
             gameTime = GameTimeText(),
+            controls = Main.Settings.BoardControls,
             signatures = Main.Settings.DeskSignatures,
             inboxUnacked = DeskInbox.UnackedCount(),
             stationCount = EconomyState.Instance.Facilities.Count,

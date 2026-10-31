@@ -26,6 +26,12 @@ namespace DLE
         [Draw("Board port")]
         public int BoardPort = 7246;
 
+        // 0.8 ships the board as a pure data display (owner, 2026-10-31): the AI runs
+        // the valley, the page is for watching it. Off = every mutating API call is
+        // refused and the page hides its levers; controls return with the 0.9 desk.
+        [Draw("Board controls (off = read-only data display)")]
+        public bool BoardControls = false;
+
         // 0.9 paperwork shipped dark (owner, 2026-10-31): the sign desk has no home
         // until the 0.9 desk UI. Off = hauls skip signatures and play like 0.7.
         [Draw("Desk signatures (0.9 paperwork preview)")]

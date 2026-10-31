@@ -8,6 +8,10 @@ using UnityEngine;
 namespace DLE.Dispatch
 {
     /// <summary>
+    /// DORMANT in 0.8 (owner, 2026-10-31): built lazily on the first GET of
+    /// /api/v1/yard/geometry and the current board never requests it, so no scan ever
+    /// runs. Zero idle cost. Wakes with the 0.9 desk's station view.
+    ///
     /// Real per-yard rail geometry (Desk v10 backbone): the station's tracks as world
     /// polylines plus the junctions that join them, so the board can draw the actual
     /// ladder instead of a synthetic fan. Built once per yard per world and cached as
