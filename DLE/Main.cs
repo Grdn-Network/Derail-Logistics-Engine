@@ -158,6 +158,10 @@ namespace DLE
                 // world is fully live; spawning cars straight from LoadingFinished
                 // silently failed.
                 DleDirectorBehaviour.StartOnHost();
+                // Rails feeds for the dispatch screen (#224 returns, RD-style):
+                // switches always, signals when the WhistleWiz framework is present.
+                Dispatch.JunctionBook.EnsureHooked();
+                Dispatch.SignalsLink.TryInit();
             }
 
             // Subscribe to the save event so DLE state persists before the game writes to disk.

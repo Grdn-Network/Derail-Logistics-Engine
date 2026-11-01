@@ -400,9 +400,29 @@ namespace DLE.Dispatch
                 if (method == "GET" && path == "/api/v1/jobs") { Json(ctx, 200, JobsPayload()); return; }
                 if (method == "GET" && path == "/api/v1/options") { Json(ctx, 200, OptionsPayload()); return; }
                 if (method == "GET" && path == "/api/v1/players") { Json(ctx, 200, DispatchFax.GetPlayerNames()); return; }
-                // The rails console endpoints (trackmap, traffic, interlocking, junction
-                // throws, signal clears, CTC) left with the Clearance strip (#224); the
-                // console returns RD-style in 0.9.
+                // The rails console returns RD-style in 0.8 (#224): read-only feeds
+                // first (signals and switches); controls land after the design pass.
+                // TrackMap geometry is the next slice.
+                if (method == "GET" && path == "/api/v1/signals")
+                {
+                    SignalsLink.TryInit();
+                    Json(ctx, 200, new
+                    {
+                        available = SignalsLink.Available,
+                        version = SignalsLink.Version,
+                        signals = SignalsLink.All(),
+                    });
+                    return;
+                }
+                if (method == "GET" && path == "/api/v1/junctions")
+                {
+                    Json(ctx, 200, new
+                    {
+                        version = JunctionBook.Version,
+                        junctions = JunctionBook.All(),
+                    });
+                    return;
+                }
 
                 // Dispatcher note (#225): free text typed on the Desk, printed as a
                 // DISPATCH page in the booklet. Shows on the next fax or print; live
@@ -1846,7 +1866,7 @@ namespace DLE.Dispatch
 
         private static readonly HashSet<string> CacheablePaths = new HashSet<string>(StringComparer.Ordinal)
         { "/api/v1/state", "/api/v1/economy", "/api/v1/options", "/api/v1/jobs", "/api/v1/players",
-          "/api/v1/orders", "/api/v1/crews", "/api/v1/packets" };
+          "/api/v1/orders", "/api/v1/crews", "/api/v1/packets", "/api/v1/signals", "/api/v1/junctions" };
         private static readonly Dictionary<string, (float at, byte[] bytes)> _payloadCache =
             new Dictionary<string, (float, byte[])>(StringComparer.Ordinal);
 
