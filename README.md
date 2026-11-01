@@ -1,8 +1,8 @@
 # Derail Logistics Engine
 
 DLE turns Derail Valley into a finite logistics operation run by a dispatcher,
-in single player or multiplayer alike (one host-only install; clients need
-nothing). Cargo is real: sources produce it slowly, factories convert it by
+in single player or multiplayer alike (in multiplayer, every player installs
+DLE; the host runs the world and clients run booklet support). Cargo is real: sources produce it slowly, factories convert it by
 recipe, stations can only hold so much, and money is only made when real cargo
 reaches real demand. Cars are a persistent, finite fleet. When stock runs dry
 or empties are in the wrong yard, that is not a bug; that is the job.
@@ -57,14 +57,15 @@ configured per station in `economy.json`.
 
 ## Install
 
-Host-only: in multiplayer, only the host installs DLE; jobs sync to clients
-through the Multiplayer mod natively. Works in single player too.
+Multiplayer: every player installs DLE (the Multiplayer mod checks this at the
+door). The host runs the world; clients run booklet rendering only, so the
+install is the same folder everywhere. Works in single player too.
 
 1. Install [UnityModManager](https://www.nexusmods.com/site/mods/21).
 2. Drop the `DerailLogisticsEngine` folder (from the release zip) into the
    game's `Mods` folder.
 3. Optional multiplayer: install the Multiplayer mod; DLE loads after it and
-   registers itself host-only.
+   registers itself as required on host and clients.
 
 On first run `economy.default.json` is copied to `economy.json`; edit that and
 reload from the mod settings.

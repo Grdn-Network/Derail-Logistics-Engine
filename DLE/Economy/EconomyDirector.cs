@@ -76,22 +76,47 @@ namespace DLE.Economy
                 // tool brands would offer five hauls against the same pile.
                 foreach (var listed in producer.Outputs.GroupBy(CargoCategories.DisplayName).Select(g => g.First()))
                 {
+                    // Empties stay off the PUBLIC board until 0.8's pre-loaded spawning:
+                    // the vanilla warehouse lever cannot see their load task, so a crew
+                    // could take the paper and never complete it (#128). The dispatcher
+                    // path (CreateSpecific + staff servicing) moves them fine.
+                    if (CargoCategories.IsEmptyContainer(listed))
+                    {
+                        Main.Log($"[Director] skip {producer.YardId} {listed}: empties ship by dispatcher order until pre-loaded spawning (#128).");
+                        continue;
+                    }
                     float stock = econ.GetDirectorAvailable(producer.YardId, listed);
-                    if (stock < min) continue;
+                    // Every skip below names itself (verbose): a cargo with stock and no
+                    // job was pure guesswork to diagnose before (#128). Zero-stock outputs
+                    // stay silent; the board already shows an empty pile.
+                    if (stock < min)
+                    {
+                        if (stock >= 1f)
+                            Main.Log($"[Director] skip {producer.YardId} {listed}: {stock:0.#} in stock, auto hauls start at {min}.");
+                        continue;
+                    }
 
                     // Outputs name the family; ship the brand actually on the shelf, so a
                     // booklet never promises a brand this station does not hold.
                     var cargo = econ.BiggestBrandInStock(producer.YardId, listed);
 
                     var consumer = FindConsumer(econ, cargo, producer);
-                    if (consumer == null) continue;
+                    if (consumer == null)
+                    {
+                        Main.Log($"[Director] skip {producer.YardId} {cargo}: no eligible consumer (route table, storage room, or no machine that handles it).");
+                        continue;
+                    }
 
                     // Size to what the destination can actually accept, not just to stock:
                     // oversizing meant the delivery gate destroyed the excess unpaid on a
                     // haul the director itself ordered.
                     double room = econ.GetRoom(consumer.YardId, cargo) + 0.001;
                     int carCount = (int)Math.Min(max, Math.Min(Math.Floor(stock), Math.Floor(room)));
-                    if (carCount < min) continue;
+                    if (carCount < min)
+                    {
+                        Main.Log($"[Director] skip {producer.YardId} {cargo}: {consumer.YardId} only has room for {Math.Floor(room):0}, auto hauls start at {min}.");
+                        continue;
+                    }
 
                     var producerSc = StationController.GetStationByYardID(producer.YardId);
                     var consumerSc = StationController.GetStationByYardID(consumer.YardId);
@@ -100,7 +125,10 @@ namespace DLE.Economy
                     // Every haul is carless: crews bring cars to the loading track, the
                     // booklet fills in when they attach, and stock debits at that moment.
                     if (DirectHaulGenerator.TryCreateCarless(producerSc, consumerSc, cargo, carCount) == null)
+                    {
+                        Main.Log($"[Director] skip {producer.YardId} {cargo}: job creation refused (the generator logged why).");
                         continue;
+                    }
                     Main.Log($"[Director] haul {producer.YardId}->{consumer.YardId}: {carCount} {cargo} " +
                              "(bring cars; stock debits when they attach).");
                     return true;
@@ -228,19 +256,39 @@ namespace DLE.Economy
             }
 
             // Name the blocking end when a warehouse cannot handle the cargo, instead of
-            // a generic failure after the fact.
+            // a generic failure after the fact. Empties are exempt: no machine lists
+            // them anywhere and staff servicing loads them directly (#128), which is
+            // exactly why both ends must HAVE staff for them.
             var cargoList = new List<CargoType> { cargo };
-            if ((producerSc.logicStation?.yard?.GetWarehouseMachinesThatSupportCargoTypes(cargoList)?.Count ?? 0) == 0)
+            if (CargoCategories.IsEmptyContainer(cargo))
             {
-                reason = $"{originYard} has no warehouse that handles {cargo}";
-                Main.Log($"[Director] {reason}");
-                return null;
+                if (econ.Facilities.TryGetValue(originYard, out var originFac) && !originFac.RemoteLoad)
+                {
+                    reason = $"{originYard} has no loading staff, and {cargo} loads by staff only";
+                    Main.Log($"[Director] {reason}");
+                    return null;
+                }
+                if (econ.Facilities.TryGetValue(destYard, out var destFac) && !destFac.RemoteUnload)
+                {
+                    reason = $"{destYard} has no unloading staff, and {cargo} unloads by staff only";
+                    Main.Log($"[Director] {reason}");
+                    return null;
+                }
             }
-            if ((consumerSc.logicStation?.yard?.GetWarehouseMachinesThatSupportCargoTypes(cargoList)?.Count ?? 0) == 0)
+            else
             {
-                reason = $"{destYard} has no warehouse that handles {cargo}";
-                Main.Log($"[Director] {reason}");
-                return null;
+                if ((producerSc.logicStation?.yard?.GetWarehouseMachinesThatSupportCargoTypes(cargoList)?.Count ?? 0) == 0)
+                {
+                    reason = $"{originYard} has no warehouse that handles {cargo}";
+                    Main.Log($"[Director] {reason}");
+                    return null;
+                }
+                if ((consumerSc.logicStation?.yard?.GetWarehouseMachinesThatSupportCargoTypes(cargoList)?.Count ?? 0) == 0)
+                {
+                    reason = $"{destYard} has no warehouse that handles {cargo}";
+                    Main.Log($"[Director] {reason}");
+                    return null;
+                }
             }
 
             // Every haul is carless; dispatch can reserve specific cars for it (API).
@@ -402,7 +450,10 @@ namespace DLE.Economy
 
                 var sc = StationController.GetStationByYardID(f.YardId);
                 if (sc?.logicStation?.yard == null) continue;
-                if (sc.logicStation.yard
+                // Empties load and unload by staff, never by machine (#128), so the
+                // machine filter only applies to real cargo.
+                if (!CargoCategories.IsEmptyContainer(cargo) &&
+                    sc.logicStation.yard
                         .GetWarehouseMachinesThatSupportCargoTypes(new List<CargoType> { cargo }).Count == 0)
                     continue;
 
