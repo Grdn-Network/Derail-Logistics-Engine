@@ -52,7 +52,10 @@ namespace DLE.Dispatch
             {
                 if (!_dleClients.Contains(sender)) _dleClients.Add(sender);
                 var rows = DleMpChannel.SnapshotLiveJobs();
-                Main.LogAlways($"[MpChannel] {sender.Username} runs DLE; syncing {rows.Count} live job(s) to them.");
+                // Wire v2 = the 0.8 line. Pre-0.8 clients cannot reach an All-compat
+                // host at all (their Host-compat DLE is omitted from dv-mp's join list),
+                // so this line diagnoses drift WITHIN the required-everywhere era.
+                Main.LogAlways($"[MpChannel] {sender.Username} runs DLE (wire v{packet.Version}); syncing {rows.Count} live job(s) to them.");
                 foreach (var row in rows)
                     SendTo(sender, row.jobId, row.carIds, row.pay, row.unpaid, row.cargo, row.plannedCars, false);
                 // The lock state rides along so a client joining mid-session sweeps
@@ -85,7 +88,9 @@ namespace DLE.Dispatch
         {
             if (_client == null) return;
             var client = (MPAPI.Interfaces.IClient)_client;
-            client.SendPacketToServer(new DleHelloPacket { Version = 1 });
+            // Version 2 marks the 0.8 line; the layout is unchanged, so old hosts parse
+            // this fine and new hosts can log what generation each client runs.
+            client.SendPacketToServer(new DleHelloPacket { Version = 2 });
             Main.LogAlways("[MpChannel] hello sent to the host.");
         }
 

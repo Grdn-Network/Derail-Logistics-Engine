@@ -267,9 +267,9 @@ namespace DLE
 
         /// <summary>
         /// Locate DVMP's MultiplayerAPI assembly in the AppDomain and cache reflection
-        /// handles for IsHost and IsSinglePlayer. Also registers this mod as Host-only
-        /// so clients can join a DLE-hosted server without installing the mod themselves.
-        /// Safe to call multiple times; resolves only on the first call.
+        /// handles for IsHost and IsSinglePlayer. Also registers this mod as required on
+        /// host AND clients (#133): dv-mp refuses DLE-less joins instead of NRE-ing on
+        /// Company Haul sync (#109). Safe to call multiple times; resolves on the first.
         /// </summary>
         private static void ResolveDvmpApi()
         {
@@ -314,17 +314,19 @@ namespace DLE
                 _isSinglePlayerProp = instanceType.GetProperty("IsSinglePlayer");
                 _dvmpResolved = true; // fully hooked; stop retrying
 
-                // Register as Host-only: clients don't need this mod installed
-                // MultiplayerCompatibility.Host = byte value 3
+                // Register as All (#133): host and every client must run DLE, so dv-mp
+                // refuses DLE-less joins at the door instead of NRE-ing on Company Haul
+                // sync (#109). Clients themselves run booklet support only.
+                // MultiplayerCompatibility.All = byte value 2
                 var compatType = mpApiType.Assembly.GetType("MPAPI.Types.MultiplayerCompatibility");
                 if (compatType != null)
                 {
-                    var hostCompat = Enum.ToObject(compatType, (byte)3);
+                    var allCompat = Enum.ToObject(compatType, (byte)2);
                     instanceType.GetMethod("SetModCompatibility")
-                        ?.Invoke(_mpApiInstance, new[] { ModEntry.Info.Id, hostCompat });
+                        ?.Invoke(_mpApiInstance, new[] { ModEntry.Info.Id, allCompat });
                 }
 
-                Log("[Main] DVMP API hooked; registered as Host-only mod");
+                Log("[Main] DVMP API hooked; registered as required on host and clients");
             }
             catch (Exception ex)
             {

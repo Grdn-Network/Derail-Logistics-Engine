@@ -109,7 +109,10 @@ namespace DLE.Dispatch
             }
 
             var loadTrack = def.loadMachine?.WarehouseTrack;
-            if (loadTrack != null && cars.All(c => c.CurrentTrack == loadTrack))
+            // An empties job anchors to a machine that does not list its cargo (#128):
+            // the terminal would run and load nothing, so those go straight to staff.
+            bool terminalLoads = TerminalSupports(def.loadMachine, def);
+            if (loadTrack != null && terminalLoads && cars.All(c => c.CurrentTrack == loadTrack))
             {
                 var controller = FindController(def.loadMachine);
                 if (controller == null) return Result.Fail("load terminal not found");
@@ -218,7 +221,10 @@ namespace DLE.Dispatch
                 return Result.Fail($"{destYard} is load-only");
 
             var unloadTrack = def.unloadMachine?.WarehouseTrack;
-            if (unloadTrack != null && cars.All(c => c.CurrentTrack == unloadTrack))
+            // Mirror of the load side (#128): a machine that does not list the cargo
+            // cannot unload it, so empties jobs go straight to staff.
+            bool terminalUnloads = TerminalSupports(def.unloadMachine, def);
+            if (unloadTrack != null && terminalUnloads && cars.All(c => c.CurrentTrack == unloadTrack))
             {
                 var controller = FindController(def.unloadMachine);
                 if (controller == null) return Result.Fail("unload terminal not found");
@@ -277,6 +283,28 @@ namespace DLE.Dispatch
             catch { }
             if (extra != null) set.Add(extra);
             return set;
+        }
+
+        /// <summary>The terminal can run this job only when the machine lists every
+        /// REAL cargo aboard. A mixed haul judges its manifest lines (rider lines carry
+        /// nothing and are skipped; judging def.transportedCargo alone read a rider-first
+        /// manifest as CargoType.None and wrongly benched the terminal); a single-cargo
+        /// job judges its one cargo. An all-rider manifest has nothing to load.</summary>
+        private static bool TerminalSupports(WarehouseMachine machine, StaticDirectHaulJobDefinition def)
+        {
+            if (machine == null) return false;
+            if (def.manifest != null && def.manifest.Count > 0)
+            {
+                bool any = false;
+                foreach (var line in def.manifest)
+                {
+                    if (line.Cargo == CargoType.None) continue;
+                    any = true;
+                    if (!machine.IsCargoSupported(line.Cargo)) return false;
+                }
+                return any;
+            }
+            return machine.IsCargoSupported(def.transportedCargo);
         }
 
         private static WarehouseMachineController FindController(WarehouseMachine machine)
@@ -520,8 +548,17 @@ namespace DLE.Dispatch
                 foreach (var unloadTask in job.tasks.OfType<WarehouseTask>()
                     .Where(t => t.warehouseTaskType == WarehouseTaskType.Unloading).ToList())
                     def.unloadMachine?.RemoveWarehouseTask(unloadTask);
-                EconomyHistory.Record("unloaded", def.chainData?.chainDestinationYardId, def.transportedCargo.ToString(), unloaded, job.ID);
-                Main.LogAlways($"[Servicing] {job.ID}: staff unloaded {unloaded} car(s) at {def.chainData?.chainDestinationYardId}. Turn the haul in to get paid.");
+                // Same rule as the load side (#112): a run that unloaded nothing is a
+                // no-op, not an unload, and files no history event.
+                if (unloaded > 0)
+                {
+                    EconomyHistory.Record("unloaded", def.chainData?.chainDestinationYardId, def.transportedCargo.ToString(), unloaded, job.ID);
+                    Main.LogAlways($"[Servicing] {job.ID}: staff unloaded {unloaded} car(s) at {def.chainData?.chainDestinationYardId}. Turn the haul in to get paid.");
+                }
+                else
+                {
+                    Main.Log($"[Servicing] {job.ID}: nothing to unload; the cars were already empty.");
+                }
             }
             catch (Exception ex)
             {

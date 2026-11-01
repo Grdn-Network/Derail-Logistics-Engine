@@ -11,5 +11,5 @@
   "LoadAfter": [
     "Multiplayer"
   ],
-  "MultiplayerCompatibility": "Host"
+  "MultiplayerCompatibility": "All"
 }

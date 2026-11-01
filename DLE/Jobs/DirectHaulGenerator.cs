@@ -163,6 +163,27 @@ namespace DLE.Jobs
                 .GetWarehouseMachinesThatSupportCargoTypes(cargoList).FirstOrDefault();
             var unloadMachine = consumer.logicStation.yard
                 .GetWarehouseMachinesThatSupportCargoTypes(cargoList).FirstOrDefault();
+            // Empty containers are paper cargo no vanilla machine lists (#128): staff
+            // servicing sets the cargo on the cars directly, so any machine at the yard
+            // serves as the task anchor and the terminal path simply never engages.
+            if (Economy.CargoCategories.IsEmptyContainer(cargo))
+            {
+                // Staff are the ONLY hands that can load or unload empties, so both
+                // ends must have them; otherwise the booklet could never complete.
+                var econEmpties = Economy.EconomyState.Instance;
+                bool staffed =
+                    econEmpties.Facilities.TryGetValue(producer.stationInfo.YardID, out var originFac) && originFac.RemoteLoad &&
+                    econEmpties.Facilities.TryGetValue(consumer.stationInfo.YardID, out var destFac) && destFac.RemoteUnload;
+                if (!staffed)
+                {
+                    Main.Log($"[DirectHaul] carless: {cargo} loads by staff only and an end has none ({producer.stationInfo.YardID}->{consumer.stationInfo.YardID}).");
+                    return null;
+                }
+                if (loadMachine == null)
+                    loadMachine = producer.logicStation.yard.WarehouseMachines.FirstOrDefault();
+                if (unloadMachine == null)
+                    unloadMachine = consumer.logicStation.yard.WarehouseMachines.FirstOrDefault();
+            }
             if (loadMachine == null || unloadMachine == null)
             {
                 Main.Log($"[DirectHaul] carless: missing warehouse machine for {cargo}.");
@@ -490,6 +511,16 @@ namespace DLE.Jobs
                 .GetWarehouseMachinesThatSupportCargoTypes(allCargos).FirstOrDefault();
             var unloadMachine = consumer.logicStation.yard
                 .GetWarehouseMachinesThatSupportCargoTypes(allCargos).FirstOrDefault();
+            // Parity with TryRebuild's empties fallback (#128): only when EVERY line is
+            // an empty container; a lookup miss on real cargo still means the recipe or
+            // overlay changed and the drop below is the correct answer.
+            if (allCargos.Count > 0 && allCargos.All(Economy.CargoCategories.IsEmptyContainer))
+            {
+                if (loadMachine == null)
+                    loadMachine = producer.logicStation.yard.WarehouseMachines.FirstOrDefault();
+                if (unloadMachine == null)
+                    unloadMachine = consumer.logicStation.yard.WarehouseMachines.FirstOrDefault();
+            }
             if (unloadMachine == null)
             {
                 Main.LogAlways($"[DirectHaul] rebuild {jobId}: {consumer?.stationInfo?.YardID} no longer unloads the manifest; the saved haul is dropped.");
@@ -538,6 +569,16 @@ namespace DLE.Jobs
                 .GetWarehouseMachinesThatSupportCargoTypes(cargoList).FirstOrDefault();
             var unloadMachine = consumer.logicStation.yard
                 .GetWarehouseMachinesThatSupportCargoTypes(cargoList).FirstOrDefault();
+            // Same empties fallback as creation (#128): no machine ever lists Empty*
+            // cargo, so without this every saved empties haul died on reload with a
+            // misleading "no longer unloads" line.
+            if (Economy.CargoCategories.IsEmptyContainer(cargo))
+            {
+                if (loadMachine == null)
+                    loadMachine = producer.logicStation.yard.WarehouseMachines.FirstOrDefault();
+                if (unloadMachine == null)
+                    unloadMachine = consumer.logicStation.yard.WarehouseMachines.FirstOrDefault();
+            }
             if (unloadMachine == null)
             {
                 Main.LogAlways($"[DirectHaul] rebuild {jobId}: {consumer?.stationInfo?.YardID} no longer unloads {cargo} (recipe/overlay change?); the saved haul is dropped.");

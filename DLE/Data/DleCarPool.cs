@@ -779,18 +779,20 @@ namespace DLE.Data
         }
 
         /// <summary>
-        /// The liveries of the car type that carries this cargo. Mirrors the single
-        /// carTypes[0] choice the rest of the pool makes, so floors count and spawn the
-        /// same cars the packing does.
+        /// The liveries of EVERY car type that carries this cargo, matching the draw the
+        /// packing and empties paths make (#127). Counting only carTypes[0] missed pool
+        /// cars of the alternative types, so the floor pass read "short" against a cargo
+        /// that was already covered and overspawned it on every respawn.
         /// </summary>
         private static HashSet<TrainCarLivery> LiveriesCarrying(CargoType cargo)
         {
             var set = new HashSet<TrainCarLivery>();
             if (DV.Globals.G.Types.CargoType_to_v2.TryGetValue(cargo, out var v2) &&
-                DV.Globals.G.Types.CargoToLoadableCarTypes.TryGetValue(v2, out var carTypes) &&
-                carTypes.Count > 0 && carTypes[0].liveries != null)
-                foreach (var livery in carTypes[0].liveries)
-                    set.Add(livery);
+                DV.Globals.G.Types.CargoToLoadableCarTypes.TryGetValue(v2, out var carTypes))
+                foreach (var ct in carTypes)
+                    if (ct?.liveries != null)
+                        foreach (var livery in ct.liveries)
+                            set.Add(livery);
             return set;
         }
 
