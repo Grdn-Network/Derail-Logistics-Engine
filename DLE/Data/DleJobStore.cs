@@ -250,7 +250,27 @@ namespace DLE.Data
                     // rebuild, so a future job cannot be minted with the same ID and inherit
                     // this one's still-persisted crew assignment.
                     JobUtils.EnsureCounterPast(snap.JobId);
-                    Main.LogAlways($"[JobStore] {snap.JobId}: only {cars.Count}/{snap.CarGuids.Count} cars found after load; job dropped. The crew's booklet is gone.");
+                    // A dropped consist settles its ledger as it dies (pre-loaded jobs
+                    // debit stock at creation): survivors unload in place and their
+                    // carloads return to the origin pile; carloads aboard the VANISHED
+                    // cars are lost with them. Without this, every surviving car stood
+                    // loaded, jobless and unusable forever and the pile stayed short.
+                    int returned = 0;
+                    foreach (var tc in cars)
+                    {
+                        var c = tc.logicCar;
+                        if (c != null && c.LoadedCargoAmount > 0f)
+                        {
+                            c.UnloadCargo(c.LoadedCargoAmount, c.CurrentCargoTypeInCar);
+                            returned++;
+                        }
+                        tc.UpdateJobIdOnCarPlates(string.Empty);
+                    }
+                    if (returned > 0)
+                        Economy.EconomyState.Instance.ReturnSupply(snap.OriginYardId, cargo, returned, paid: !snap.UnpaidMove);
+                    Main.LogAlways($"[JobStore] {snap.JobId}: only {cars.Count}/{snap.CarGuids.Count} cars found after load; job dropped." +
+                        (returned > 0 ? $" {returned} carload(s) unloaded back to {snap.OriginYardId};" : "") +
+                        $" {snap.CarGuids.Count - cars.Count} car(s) and any cargo aboard are lost. The crew's booklet is gone.");
                     return false;
                 }
             }

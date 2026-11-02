@@ -253,6 +253,117 @@ namespace DLE.Jobs
         }
 
         /// <summary>
+        /// Pre-loaded haul (the 0.8 shape): the caller picked standing pool cars, the
+        /// cargo goes ON them here, and the booklet is born vanilla-shaped: cars
+        /// attached, load step already done, stock debited now. Crews couple up and
+        /// haul; delivery pays as ever. Empty containers become first-class paper at
+        /// last (#128): their "load" is this direct set, so the vanilla lever's
+        /// blindness to them stops mattering; the destination still needs staff to
+        /// unload them.
+        /// </summary>
+        public static string TryCreatePreloaded(
+            StationController producer,
+            StationController consumer,
+            CargoType cargo,
+            List<TrainCar> cut,
+            bool unpaidMove = false)
+        {
+            if (producer == null || consumer == null || cut == null || cut.Count == 0) return null;
+
+            var cargoList = new List<CargoType> { cargo };
+            var unloadMachine = consumer.logicStation.yard
+                .GetWarehouseMachinesThatSupportCargoTypes(cargoList).FirstOrDefault();
+            if (Economy.CargoCategories.IsEmptyContainer(cargo))
+            {
+                // No machine anywhere lists empties; staff unload them, so the
+                // destination must have staff, and any machine anchors the task.
+                var econ = Economy.EconomyState.Instance;
+                if (!(econ.Facilities.TryGetValue(consumer.stationInfo.YardID, out var destFac) && destFac.RemoteUnload))
+                {
+                    Main.Log($"[DirectHaul] preloaded: {cargo} unloads by staff only and {consumer.stationInfo.YardID} has none.");
+                    return null;
+                }
+                if (unloadMachine == null)
+                    unloadMachine = consumer.logicStation.yard.WarehouseMachines.FirstOrDefault();
+            }
+            if (unloadMachine == null)
+            {
+                Main.Log($"[DirectHaul] preloaded: no warehouse at {consumer.stationInfo.YardID} handles {cargo}.");
+                return null;
+            }
+
+            // Pay from the REAL consist, exactly like a dispatcher's mixed haul.
+            float distance = JobPaymentCalculator.GetDistanceBetweenStations(producer, consumer);
+            float bonusTime = JobPaymentCalculator.CalculateHaulBonusTimeLimit(distance);
+            var liveryCounts = new Dictionary<TrainCarLivery, int>();
+            foreach (var tc in cut)
+                if (tc.carLivery != null)
+                {
+                    liveryCounts.TryGetValue(tc.carLivery, out var n);
+                    liveryCounts[tc.carLivery] = n + 1;
+                }
+            float wage = unpaidMove ? 0f : JobPaymentCalculator.CalculateJobPayment(
+                JobType.Transport, distance,
+                new PaymentCalculationData(liveryCounts, new Dictionary<CargoType, int> { { cargo, cut.Count } }));
+
+            // Cargo ON the cars first, chain second: that is the exact shape a restored
+            // loaded consist takes through BuildChain, the proven path. Any failure
+            // from here unloads exactly what was loaded, so nothing is conjured or lost.
+            var loadedCars = new List<Car>();
+            foreach (var tc in cut)
+            {
+                var c = tc.logicCar;
+                if (c == null || c.LoadedCargoAmount > 0f) continue;
+                c.LoadCargo(c.capacity, cargo);
+                loadedCars.Add(c);
+            }
+            if (loadedCars.Count < cut.Count)
+            {
+                foreach (var c in loadedCars) c.UnloadCargo(c.LoadedCargoAmount, c.CurrentCargoTypeInCar);
+                Main.LogAlways($"[DirectHaul] preloaded: only {loadedCars.Count}/{cut.Count} cars would take {cargo}; refused and unloaded.");
+                return null;
+            }
+
+            var jobId = JobUtils.NextId(producer.stationInfo.YardID, consumer.stationInfo.YardID);
+            var firstTrack = cut[0].logicCar?.CurrentTrack?.ID?.FullDisplayID;
+            bool ok = BuildChain(producer, consumer, cut, cargo, null, unloadMachine, jobId, wage, bonusTime,
+                spawnTrackDisplay: firstTrack ?? producer.stationInfo.YardID,
+                includeLoadTask: false, displayCarsOverride: null, plannedCarCount: cut.Count);
+            if (!ok)
+            {
+                foreach (var c in loadedCars) c.UnloadCargo(c.LoadedCargoAmount, c.CurrentCargoTypeInCar);
+                return null;
+            }
+
+            if (StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(jobId, out var def))
+            {
+                def.loadedCarloads = cut.Count;
+                def.unpaidMove = unpaidMove;
+                // The stock leaves the piles NOW: the cars are committed and carrying.
+                Economy.EconomyState.Instance.ConsumeForHaul(
+                    producer.stationInfo.YardID, cargo, cut.Count, paid: !unpaidMove);
+                var job = def.LiveJob;
+                if (job != null)
+                {
+                    // Same guards as mixed creation: a dying job dumps cargo and clears
+                    // plates, and ownership registers so pool recovery never reads the
+                    // consist as jobless strays.
+                    job.JobAbandoned += Patches.DleWarehouseLoadAttachPatch.DumpJobCargo;
+                    job.JobCompleted += Patches.DleWarehouseLoadAttachPatch.DumpPlates;
+                    var jm = DV.Utils.SingletonBehaviour<JobsManager>.Instance;
+                    if (jm != null) jm.jobToJobCars[job] = new HashSet<Car>(def.carsToTransport);
+                    foreach (var tc in cut) tc.UpdateJobIdOnCarPlates(jobId);
+                }
+                Economy.EconomyHistory.Record("haul_created", producer.stationInfo.YardID, cargo.ToString(), cut.Count, jobId);
+                Dispatch.DleMpChannel.NotifyAttach(jobId,
+                    def.carsToTransport.Select(c => c.ID), wage, unpaidMove, cargo.ToString(), cut.Count);
+            }
+            Main.Log($"[DirectHaul] preloaded {jobId}: {cut.Count} {cargo} loaded and waiting at " +
+                     $"{producer.stationInfo.YardID} for {consumer.stationInfo.YardID}.");
+            return jobId;
+        }
+
+        /// <summary>
         /// Mixed cargo haul (#118): several cargos, one origin, one destination, ONE
         /// booklet. The dispatcher picked exact standing cars per line, so the cars
         /// attach at creation (the pick IS the commitment) and the stock debits now:
@@ -613,7 +724,24 @@ namespace DLE.Jobs
             if (ok)
             {
                 if (StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(jobId, out var rebuilt))
+                {
                     rebuilt.loadedCarloads = loadedCars;
+                    // An attached consist re-registers its guards and ownership on the
+                    // NEW job instance (the mixed restore always did; single-cargo lost
+                    // them on reload): a dying job must dump cargo and clear plates, and
+                    // pool recovery must never read a job's cars as jobless strays.
+                    if (cars.Count > 0 && rebuilt.LiveJob != null)
+                    {
+                        rebuilt.LiveJob.JobAbandoned += Patches.DleWarehouseLoadAttachPatch.DumpJobCargo;
+                        rebuilt.LiveJob.JobCompleted += Patches.DleWarehouseLoadAttachPatch.DumpPlates;
+                        var jm = DV.Utils.SingletonBehaviour<JobsManager>.Instance;
+                        if (jm != null) jm.jobToJobCars[rebuilt.LiveJob] = new HashSet<Car>(rebuilt.carsToTransport);
+                        // Plates too: DLE jobs are filtered out of the vanilla save, so
+                        // nothing else re-stamps them, and a consist with blank plates
+                        // is unfindable in a full yard.
+                        foreach (var tc in cars) tc.UpdateJobIdOnCarPlates(jobId);
+                    }
+                }
                 Main.Log($"[DirectHaul] rebuilt {jobId} over {cars.Count} existing car(s)" +
                          (stillNeedsLoad && cars.Count == 0 ? " (carless, awaiting empties)" : "") +
                          (loadedCars > 0 ? $" ({loadedCars} loaded; load step done)" : "") + ".");

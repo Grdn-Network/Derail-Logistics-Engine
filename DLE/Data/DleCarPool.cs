@@ -336,6 +336,16 @@ namespace DLE.Data
             if (yard.TransferInTracks != null) tracks.AddRange(yard.TransferInTracks);
             if (yard.StorageTracks != null) tracks.AddRange(yard.StorageTracks);
 
+            // Cars a live haul reserved but has not attached: GetJobOfCar is null for
+            // that whole trip, so the reservation ledger is the only mark on them.
+            // Every claimant filters it (servicing, attach, recovery); idle means NOT
+            // these.
+            var reserved = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var kv in Jobs.StaticDirectHaulJobDefinition.jobDefinitions)
+                if (kv.Value?.LiveJob != null && kv.Value.reservedCarIds != null)
+                    foreach (var rid in kv.Value.reservedCarIds)
+                        reserved.Add(rid);
+
             foreach (var track in tracks)
             {
                 var cars = track.GetCarsFullyOnTrack();
@@ -347,9 +357,13 @@ namespace DLE.Data
                     if (car.LoadedCargoAmount > 0f) continue;
                     if (loadableTypes != null && !loadableTypes.Contains(car.carType.parentType)) continue;
                     if (jobsManager.GetJobOfCar(car) != null) continue;
+                    if (reserved.Contains(car.ID)) continue;
 
                     var trainCar = car.TrainCar();
                     if (trainCar == null) continue;
+                    // Coupled behind a locomotive means a crew is working this cut right
+                    // now (empties on their way somewhere, say): never conscript it.
+                    if (InPlayerConsist(trainCar)) continue;
                     result.Add(trainCar);
                 }
             }

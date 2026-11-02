@@ -76,15 +76,6 @@ namespace DLE.Economy
                 // tool brands would offer five hauls against the same pile.
                 foreach (var listed in producer.Outputs.GroupBy(CargoCategories.DisplayName).Select(g => g.First()))
                 {
-                    // Empties stay off the PUBLIC board until 0.8's pre-loaded spawning:
-                    // the vanilla warehouse lever cannot see their load task, so a crew
-                    // could take the paper and never complete it (#128). The dispatcher
-                    // path (CreateSpecific + staff servicing) moves them fine.
-                    if (CargoCategories.IsEmptyContainer(listed))
-                    {
-                        Main.Log($"[Director] skip {producer.YardId} {listed}: empties ship by dispatcher order until pre-loaded spawning (#128).");
-                        continue;
-                    }
                     float stock = econ.GetDirectorAvailable(producer.YardId, listed);
                     // Every skip below names itself (verbose): a cargo with stock and no
                     // job was pure guesswork to diagnose before (#128). Zero-stock outputs
@@ -122,15 +113,56 @@ namespace DLE.Economy
                     var consumerSc = StationController.GetStationByYardID(consumer.YardId);
                     if (producerSc == null || consumerSc == null) continue;
 
-                    // Every haul is carless: crews bring cars to the loading track, the
-                    // booklet fills in when they attach, and stock debits at that moment.
-                    if (DirectHaulGenerator.TryCreateCarless(producerSc, consumerSc, cargo, carCount) == null)
+                    // The 0.8 shape: director hauls spawn vanilla-like, cars picked from
+                    // the standing pool and loaded at creation. Dormant cuts count as
+                    // standing stock (the job is the claim, #146), so short yards wake
+                    // what they stored before giving up. The finite world still rules:
+                    // no cars standing means no paper, and that is the gameplay.
+                    if (!DV.Globals.G.Types.CargoType_to_v2.TryGetValue(cargo, out var v2) ||
+                        !DV.Globals.G.Types.CargoToLoadableCarTypes.TryGetValue(v2, out var loadable))
+                    {
+                        Main.Log($"[Director] skip {producer.YardId} {cargo}: no loadable car type.");
+                        continue;
+                    }
+                    var standing = Data.DleCarPool.CollectIdleEmpties(producerSc, loadable, int.MaxValue);
+                    if (standing.Count < carCount && WakeCooldownOver(producer.YardId, listed))
+                    {
+                        // Dormancy records store the livery's asset NAME (the codebase's
+                        // comparison convention), never its id.
+                        var liveryNames = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var t in loadable)
+                            if (t.liveries != null)
+                                foreach (var l in t.liveries) liveryNames.Add(l.name);
+                        // The cooldown stamps on ATTEMPT, not success: a yard whose
+                        // stored cuts wake but still cannot make a minimum haul (tracks
+                        // too fragmented) must not respawn and re-store the same cut on
+                        // every tick, announcing a spawn to every client each time.
+                        _wakeTried[producer.YardId + "|" + listed] = UnityEngine.Time.realtimeSinceStartup;
+                        if (Data.CarDormancy.WakeSuitableAt(producer.YardId, liveryNames, carCount - standing.Count) > 0)
+                            standing = Data.DleCarPool.CollectIdleEmpties(producerSc, loadable, int.MaxValue);
+                    }
+                    // One cut, one track (the booklet's pickup line must be the whole
+                    // truth, the same rule logistics runs follow): the fullest suitable
+                    // track wins, and the haul shrinks to what that track holds.
+                    var best = standing
+                        .Where(tc => tc.logicCar?.CurrentTrack != null)
+                        .GroupBy(tc => tc.logicCar.CurrentTrack)
+                        .OrderByDescending(g => g.Count())
+                        .FirstOrDefault();
+                    var cut = best == null ? new List<TrainCar>() : best.Take(carCount).ToList();
+                    if (cut.Count < min)
+                    {
+                        Main.Log($"[Director] skip {producer.YardId} {cargo}: {cut.Count} idle suitable car(s) standing (auto hauls start at {min}); empties are the bottleneck here.");
+                        continue;
+                    }
+
+                    if (DirectHaulGenerator.TryCreatePreloaded(producerSc, consumerSc, cargo, cut) == null)
                     {
                         Main.Log($"[Director] skip {producer.YardId} {cargo}: job creation refused (the generator logged why).");
                         continue;
                     }
-                    Main.Log($"[Director] haul {producer.YardId}->{consumer.YardId}: {carCount} {cargo} " +
-                             "(bring cars; stock debits when they attach).");
+                    Main.Log($"[Director] haul {producer.YardId}->{consumer.YardId}: {cut.Count} {cargo}, " +
+                             "loaded and waiting; couple up and go.");
                     return true;
                 }
             }
@@ -432,6 +464,18 @@ namespace DLE.Economy
             return DirectHaulGenerator.TryCreateMixed(producerSc, consumerSc, lines, allCars, out reason);
         }
 
+        // One dormant-wake attempt per yard+cargo-family per cooldown window, success
+        // or not: waking is a world mutation with an MP broadcast, not a free probe.
+        private static readonly Dictionary<string, float> _wakeTried =
+            new Dictionary<string, float>(StringComparer.Ordinal);
+        private const float WakeCooldownSeconds = 600f;
+
+        private static bool WakeCooldownOver(string yardId, CargoType family)
+        {
+            return !_wakeTried.TryGetValue(yardId + "|" + family, out var at)
+                || UnityEngine.Time.realtimeSinceStartup - at >= WakeCooldownSeconds;
+        }
+
         private static readonly Random _rng = new Random();
 
         private static FacilityDef FindConsumer(EconomyState econ, CargoType cargo, FacilityDef producer)
@@ -447,6 +491,9 @@ namespace DLE.Economy
                 if (!f.CanUnload) continue; // load-only station is never a destination
                 if (routes != null ? !routes.Contains(f.YardId) : !f.Consumes(cargo)) continue;
                 if (econ.GetRoom(f.YardId, cargo) < 1f) continue; // consumer storage is full
+                // Empties unload by staff only (#128): a staff-less destination could
+                // never complete the paper, so it is not a destination.
+                if (CargoCategories.IsEmptyContainer(cargo) && !f.RemoteUnload) continue;
 
                 var sc = StationController.GetStationByYardID(f.YardId);
                 if (sc?.logicStation?.yard == null) continue;

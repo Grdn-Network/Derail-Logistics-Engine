@@ -330,6 +330,34 @@ namespace DLE.Data
             return !pool.IsDormant(rec.Guid);
         }
 
+        /// <summary>
+        /// Wake dormant cuts at a yard holding cars a job could use: the director's
+        /// pre-loaded hauls claim standing stock, and stored cuts ARE standing stock,
+        /// the same claim rule as the assignment wake above (#146). Whole cuts wake, as
+        /// always. Returns how many SUITABLE cars went live; a blocked parking spot
+        /// just means that cut stays stored and the next candidate is tried.
+        /// </summary>
+        internal static int WakeSuitableAt(string yardId, HashSet<string> liveryNames, int wanted)
+        {
+            if (wanted <= 0 || liveryNames == null || liveryNames.Count == 0) return 0;
+            var pool = DleCarPool.Instance;
+            int woken = 0;
+            // Records carry the livery's asset NAME (captured from tc.carLivery.name);
+            // callers must match on names, never ids.
+            foreach (var cutGroup in pool.DormantRecords
+                .Where(r => string.Equals(r.YardId, yardId, StringComparison.OrdinalIgnoreCase)
+                         && r.Livery != null && liveryNames.Contains(r.Livery))
+                .GroupBy(r => r.Cut).ToList())
+            {
+                var first = cutGroup.First();
+                int suitable = cutGroup.Count();
+                if (!WakeCutContaining(first.Id)) continue;
+                woken += suitable;
+                if (woken >= wanted) break;
+            }
+            return woken;
+        }
+
         private static void TryRespawnCut(List<DleCarPool.DormantRecord> cut)
         {
             if (!TrackHashOk()) return;

@@ -3,6 +3,7 @@ using DV.Logic.Job;
 using DV.ThingTypes;
 using DV.Utils;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace DLE.Dispatch
@@ -75,20 +76,24 @@ namespace DLE.Dispatch
                 return Result.Fail($"unknown job '{jobId}'");
             var job = def.LiveJob;
 
-            // Cars attached means the supply is on those cars. The dispatcher may still
-            // close it out, accepting the loss: cargo aboard is dumped and does NOT
-            // return to any pile (the board confirms with "Abandon supply?" first; the
-            // return flow at the origin is the no-loss alternative).
+            // Cars attached means the supply is on those cars. OPEN paper is the
+            // exception: no crew owns it and the consist never moved, so the dump
+            // unloads the cars in place and every carload goes back to the pile (the
+            // 0.8 pre-loaded booklets would otherwise lose a full consist to a simple
+            // board delete). A TAKEN haul keeps the old rule: cargo aboard is dumped
+            // and lost (the board confirms with "Abandon supply?" first; delivering or
+            // the return flow at the origin is the no-loss alternative).
             bool hasCars = def.carsToTransport != null && def.carsToTransport.Count > 0;
             if (hasCars)
             {
-                // The attach debited EVERY car's worth of supply the moment the cars
-                // committed. Cargo physically aboard is dumped and lost; the NEVER
-                // LOADED remainder was only ever a ledger debit, so it returns to the
-                // origin pile (counted BEFORE the dump wipes the cargo state).
+                bool open = job.State == JobState.Available;
                 var originYard = def.chainData?.chainOriginYardId;
                 int loaded = def.carsToTransport.Count(c => c.LoadedCargoAmount > 0f);
-                int returned = 0;
+                // Credits are PLANNED first (pure reads: the dump wipes cargo state),
+                // the job dies second, and the pile is credited last: crediting before
+                // a kill that then throws would leave the same carloads both in the
+                // pile and aboard a live job, paid again on delivery.
+                var credits = new List<(DV.ThingTypes.CargoType cargo, int amount, bool paid)>();
                 if (!string.IsNullOrEmpty(originYard))
                 {
                     if (def.manifest != null)
@@ -99,23 +104,25 @@ namespace DLE.Dispatch
                             int lineTotal = line.CarIds?.Count ?? 0;
                             int lineLoaded = def.carsToTransport.Count(c =>
                                 line.CarIds != null && line.CarIds.Contains(c.ID) && c.LoadedCargoAmount > 0f);
-                            int back = lineTotal - lineLoaded;
-                            if (back > 0)
-                            {
-                                Economy.EconomyState.Instance.ReturnSupply(originYard, line.Cargo, back, paid: !line.Unpaid);
-                                returned += back;
-                            }
+                            int back = open ? lineTotal : lineTotal - lineLoaded;
+                            if (back > 0) credits.Add((line.Cargo, back, !line.Unpaid));
                         }
                     }
                     else
                     {
-                        int back = def.carsToTransport.Count - loaded;
-                        if (back > 0)
-                        {
-                            Economy.EconomyState.Instance.ReturnSupply(originYard, def.transportedCargo, back, paid: !def.unpaidMove);
-                            returned = back;
-                        }
+                        int back = open ? def.carsToTransport.Count : def.carsToTransport.Count - loaded;
+                        if (back > 0) credits.Add((def.transportedCargo, back, !def.unpaidMove));
                     }
+                }
+                // A full origin cannot take a consist back: Credit clamps to room and
+                // silently drops the overflow, which would destroy the exact supply the
+                // open-paper return exists to keep. The delete waits instead.
+                if (open && credits.Count > 0)
+                {
+                    int need = credits.Sum(c => c.amount);
+                    float room = Economy.EconomyState.Instance.GetRoom(originYard, credits[0].cargo);
+                    if (room + 0.001f < need)
+                        return Result.Fail($"{originYard} only has room for {(int)Math.Floor(room + 0.001f)} of the {need} returning carload(s); deliver the haul instead, or let the pile drain first");
                 }
                 try
                 {
@@ -124,10 +131,17 @@ namespace DLE.Dispatch
                 }
                 catch (Exception ex)
                 {
+                    // Nothing has been credited yet; the ledger is untouched.
                     Main.LogAlways($"[Dispatch] {jobId} abandon failed: {ex.GetType().Name}: {ex.Message}");
-                    return Result.Fail($"the game refused to close {jobId}; see the log" +
-                        (returned > 0 ? $" (WARNING: {returned} carload(s) were already credited back)" : ""));
+                    return Result.Fail($"the game refused to close {jobId}; see the log");
                 }
+                int returned = 0;
+                foreach (var c in credits)
+                {
+                    Economy.EconomyState.Instance.ReturnSupply(originYard, c.cargo, c.amount, c.paid);
+                    returned += c.amount;
+                }
+                if (open) loaded = 0; // open-paper cargo went back, nothing is lost
                 // Abandon fires the cargo dump through the job event; expire does not,
                 // so dump here too (idempotent: already-empty cars just lose plates).
                 try { Patches.DleWarehouseLoadAttachPatch.DumpJobCargo(job); } catch { }
