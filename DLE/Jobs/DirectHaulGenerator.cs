@@ -479,7 +479,8 @@ namespace DLE.Jobs
             CargoType? forCargo,
             int wanted,
             out string reason,
-            out int boundCars)
+            out int boundCars,
+            int minCars = 1)
         {
             reason = null;
             boundCars = 0;
@@ -506,6 +507,13 @@ namespace DLE.Jobs
                 .First()
                 .Take(wanted)
                 .ToList();
+            // A caller with a floor (the director's return runs) must not burn its
+            // attempt on a sub-minimum cut; a yard-wide count can hide one-car tracks.
+            if (cut.Count < minCars)
+            {
+                reason = $"best cut at {from.stationInfo.YardID} is {cut.Count} car(s), below the minimum {minCars}";
+                return null;
+            }
             var startTrack = cut[0].logicCar.CurrentTrack;
 
             // Somewhere to stand at the destination; longest storage track is a safe berth.

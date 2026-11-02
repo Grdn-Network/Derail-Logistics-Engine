@@ -68,6 +68,11 @@ namespace DLE.Economy
             var perOrigin = new Dictionary<string, int>(StringComparer.Ordinal);
             CountOpenBooklets(perOrigin);
 
+            // Producers that had stock and a consumer but no cars: the raw material of
+            // the return-run pass below. Recorded during the sweep, serviced only when
+            // the whole sweep posts nothing, so cargo work always outranks car shuffling.
+            var starved = new List<(FacilityDef producer, CargoType cargo, List<TrainCarType_v2> loadable, int deficit)>();
+
             foreach (var producer in econ.Facilities.Values)
             {
                 if (!producer.CanLoad) continue; // unload-only station is never an origin
@@ -152,7 +157,12 @@ namespace DLE.Economy
                     var cut = best == null ? new List<TrainCar>() : best.Take(carCount).ToList();
                     if (cut.Count < min)
                     {
-                        Main.Log($"[Director] skip {producer.YardId} {cargo}: {cut.Count} idle suitable car(s) standing (auto hauls start at {min}); empties are the bottleneck here.");
+                        Main.Log($"[Director] skip {producer.YardId} {cargo}: best track holds {cut.Count} of {standing.Count} idle suitable car(s) (auto hauls start at {min}).");
+                        // Starved means the YARD is short, not one track: a yard with
+                        // plenty of cars spread thin needs shunting, which is crew work,
+                        // not an import that drains a genuine donor.
+                        if (standing.Count < min)
+                            starved.Add((producer, cargo, loadable, carCount - standing.Count));
                         continue;
                     }
 
@@ -167,7 +177,79 @@ namespace DLE.Economy
                 }
             }
 
+            // No cargo haul fits anywhere, but the starved list says why: the cars are
+            // in the wrong yards. One return run per tick, the vanilla way: an empty
+            // haul booklet from the yard richest in suitable idle cars to the neediest
+            // producer. Zero-pay like every logistics run (and like where the 0.8 money
+            // rules are heading); the crew incentive is that it unblocks the paid work.
+            if (starved.Count > 0 && TryCreateReturnRun(starved)) return true;
+
             Main.Log("[Director] nothing to haul (no producer with enough stock plus a consumer).");
+            return false;
+        }
+
+        // One return-run attempt per starved yard per window, success or not: posting
+        // paper is cheap but a refused create every tick is log spam, and a completed
+        // run needs time to be driven before the yard deserves another.
+        private static readonly Dictionary<string, float> _logiTried =
+            new Dictionary<string, float>(StringComparer.Ordinal);
+        private const float LogiCooldownSeconds = 900f;
+
+        private static bool TryCreateReturnRun(
+            List<(FacilityDef producer, CargoType cargo, List<TrainCarType_v2> loadable, int deficit)> starved)
+        {
+            // A yard on the starved list never donates, whatever cargo put it there:
+            // shipping a short yard's cars to another short yard just swaps the famine.
+            var starvedYards = new HashSet<string>(starved.Select(n => n.producer.YardId), StringComparer.Ordinal);
+            foreach (var need in starved.OrderByDescending(n => n.deficit))
+            {
+                if (_logiTried.TryGetValue(need.producer.YardId, out var at)
+                    && UnityEngine.Time.realtimeSinceStartup - at < LogiCooldownSeconds) continue;
+                var destSc = StationController.GetStationByYardID(need.producer.YardId);
+                if (destSc == null) continue;
+                // The attempt is now spent, found or not: a map-short steady state must
+                // not rescan every yard's every track on every tick forever.
+                _logiTried[need.producer.YardId] = UnityEngine.Time.realtimeSinceStartup;
+
+                // The donor: whichever OTHER non-starved yard has the deepest pile of
+                // suitable idle cars ON ONE TRACK, because the generator binds a single
+                // track's cut and a yard-wide count would qualify donors whose best cut
+                // is one lonely car. CollectIdleEmpties already refuses reserved and
+                // crewed cars, so a donor's count is honestly spare.
+                StationController donor = null;
+                int donorCount = 0;
+                foreach (var f in EconomyState.Instance.Facilities.Values)
+                {
+                    if (f.YardId == need.producer.YardId) continue;
+                    if (starvedYards.Contains(f.YardId)) continue;
+                    var sc = StationController.GetStationByYardID(f.YardId);
+                    if (sc == null) continue;
+                    var idle = Data.DleCarPool.CollectIdleEmpties(sc, need.loadable, int.MaxValue);
+                    if (idle.Count < MinAutoHaulCarloads) continue; // not a surplus, leave it be
+                    int bestTrack = idle
+                        .Where(tc => tc.logicCar?.CurrentTrack != null)
+                        .GroupBy(tc => tc.logicCar.CurrentTrack)
+                        .Select(g => g.Count())
+                        .DefaultIfEmpty(0)
+                        .Max();
+                    if (bestTrack < MinAutoHaulCarloads) continue;
+                    if (bestTrack > donorCount) { donorCount = bestTrack; donor = sc; }
+                }
+                if (donor == null) continue; // the whole map is short; nothing to shuffle
+
+                int wanted = Math.Min(MaxAutoHaulCars, Math.Max(need.deficit, MinAutoHaulCarloads));
+                wanted = Math.Min(wanted, donorCount);
+                var id = DirectHaulGenerator.TryCreateLogiRun(donor, destSc, need.cargo, wanted,
+                    out var reason, out var bound, MinAutoHaulCarloads);
+                if (id == null)
+                {
+                    Main.Log($"[Director] return run to {need.producer.YardId} refused: {reason}");
+                    continue;
+                }
+                Main.LogAlways($"[Director] return run {id}: {bound} empt{(bound == 1 ? "y" : "ies")} " +
+                               $"{donor.stationInfo.YardID} -> {need.producer.YardId} for {need.cargo}.");
+                return true;
+            }
             return false;
         }
 
