@@ -356,6 +356,59 @@ namespace DLE.Dispatch
         }
 
         /// <summary>
+        /// The player standing nearest a world point (the shifted frame, same as every
+        /// transform), within maxMeters. This is how a validator take names its crew:
+        /// DVMP runs a client's take through the host's validator from its own packet
+        /// handler and never says who sent it, but whoever inserted the overview is
+        /// standing at that machine. The host's own position comes from PlayerManager,
+        /// like every other local-player read. Null in singleplayer (nobody to name)
+        /// or when nobody is that close. The runner-up and its distance margin come
+        /// back too, so a caller can refuse to guess between two players who are
+        /// effectively at the machine together.
+        /// </summary>
+        internal static string NearestPlayerName(Vector3 at, float maxMeters,
+            out string runnerUp, out float marginMeters)
+        {
+            runnerUp = null;
+            marginMeters = float.MaxValue;
+            var players = MpApiPlayers();
+            if (players == null) return null;
+            var near = new System.Collections.Generic.List<(string name, float dist)>();
+            try
+            {
+                foreach (var p in players)
+                {
+                    var pt = p.GetType();
+                    if (!(pt.GetProperty("Username")?.GetValue(p) is string u) || string.IsNullOrEmpty(u)) continue;
+                    Vector3 pos;
+                    if (pt.GetProperty("IsHost")?.GetValue(p) is bool h && h)
+                    {
+                        var lp = PlayerManager.PlayerTransform;
+                        if (lp == null) continue;
+                        pos = lp.position;
+                    }
+                    else
+                    {
+                        if (pt.GetProperty("IsLoaded")?.GetValue(p) is bool l && !l) continue;
+                        if (!(pt.GetProperty("Position")?.GetValue(p) is Vector3 v)) continue;
+                        pos = v;
+                    }
+                    float d = Vector3.Distance(pos, at);
+                    if (d <= maxMeters) near.Add((u, d));
+                }
+            }
+            catch { return null; }
+            if (near.Count == 0) return null;
+            near.Sort((a, b) => a.dist.CompareTo(b.dist));
+            if (near.Count > 1)
+            {
+                runnerUp = near[1].name;
+                marginMeters = near[1].dist - near[0].dist;
+            }
+            return near[0].name;
+        }
+
+        /// <summary>
         /// Who is sitting in which car, via MPAPI OccupiedCar: usernames to car ids
         /// (L-049 and the like). Loco-reference assignment and the crew-loco display
         /// both hang off this. Null without MPAPI (singleplayer).

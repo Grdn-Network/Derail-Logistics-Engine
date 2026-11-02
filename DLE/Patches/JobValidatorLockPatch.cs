@@ -15,8 +15,9 @@ namespace DLE.Patches
     public static class JobValidatorLockPatch
     {
         [HarmonyPrefix]
-        public static bool Prefix(JobOverview jobOverview)
+        public static bool Prefix(JobValidator __instance, JobOverview jobOverview, out string __state)
         {
+            __state = null;
             var job = jobOverview?.job;
             if (job == null) return true;
             // Client-installed DLE (booklet rendering support): lock and reservation state
@@ -63,8 +64,53 @@ namespace DLE.Patches
             // One line per allowed take: rare, and the only host-side record tying a
             // validator take to a moment in time when an MP session goes sideways.
             if (job.State == DV.ThingTypes.JobState.Available)
+            {
                 Main.LogAlways($"[Dispatch] {job.ID} take allowed at validator.");
+                __state = job.ID;
+            }
             return true;
+        }
+
+        /// <summary>
+        /// Jobs auto-assign (0.8 ruling): a crew that takes a booklet at the station is
+        /// recorded as its assignee, the way a board take or a fax always was. Vanilla
+        /// takes synchronously inside this method (StationController.TakeJobFromStation),
+        /// so InProgress here means the take really happened; refusals (license, debt,
+        /// printer cooldown) never name anyone. A dispatcher's assignment always stands.
+        /// The crew is whoever stands nearest the machine: DVMP never says who sent a
+        /// client's take. Two players effectively at the machine together cannot be
+        /// told apart, and a wrong name is worse than none once wages follow the
+        /// assignment, so that case stays unassigned and logs both names for the
+        /// dispatcher. Singleplayer has nobody to name and skips this.
+        /// </summary>
+        [HarmonyPostfix]
+        public static void Postfix(JobValidator __instance, string __state)
+        {
+            if (__state == null) return;
+            try
+            {
+                if (!StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(__state, out var def)) return;
+                if (def.LiveJob == null || def.LiveJob.State != DV.ThingTypes.JobState.InProgress) return;
+                if (AssignmentStore.Instance.Get(__state) != null) return;
+                if (DispatchFax.MpApiPlayerNames() == null) return; // singleplayer
+                var taker = DispatchFax.NearestPlayerName(__instance.transform.position, 10f,
+                    out var runnerUp, out var margin);
+                if (taker == null)
+                {
+                    Main.LogAlways($"[Dispatch] {__state} taken at the {def.chainData?.chainOriginYardId} validator with no player within 10 m of it; left unassigned.");
+                    return;
+                }
+                if (runnerUp != null && margin < 1.5f)
+                {
+                    Main.LogAlways($"[Dispatch] {__state} taken at the validator with {taker} and {runnerUp} both at the machine; left unassigned rather than guess.");
+                    return;
+                }
+                AssignmentStore.Instance.Assign(__state, taker, "validator-take");
+            }
+            catch (System.Exception ex)
+            {
+                Main.LogAlways($"[Dispatch] {__state} auto-assign at validator failed: {ex.GetType().Name}: {ex.Message}");
+            }
         }
     }
 }
