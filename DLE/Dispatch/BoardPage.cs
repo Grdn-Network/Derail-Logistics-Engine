@@ -266,7 +266,7 @@ body.ro [data-act='lock'],body.ro [data-act='fax'],body.ro [data-act='assign'],b
  <div class='brand'>DLE</div>
  <div class='tbdiv'></div>
  <span class='tab on' id='tabLogi' data-act='lens' data-id='logi'>Logistics</span>
- <span class='tab' id='tabClear' style='opacity:.4;cursor:not-allowed' title='Route control returns in 0.9, rebuilt on the station sheets'>Clearances</span>
+ <span class='tab' id='tabRails' data-act='lens' data-id='rails' title='the real railway: switches, signals and traffic, live'>Rails</span>
  <span class='tab' id='tabFleet' data-act='lens' data-id='fleet'>Fleet</span>
  <span class='tab' id='tabLog' data-act='lens' data-id='log'>Log</span>
  <div class='spacer'></div>
@@ -333,6 +333,35 @@ body.ro [data-act='lock'],body.ro [data-act='fax'],body.ro [data-act='assign'],b
     </div>
     <div class='meta' style='margin-bottom:8px'>compatible freight cars anywhere in the world; results are a snapshot, click Find to refresh; blank the cargo field to clear</div>
     <table id='tFleet'></table>
+   </div>
+  </div>
+  <div class='surf' id='surfRails'>
+   <div style='flex:1;position:relative;overflow:hidden;background:#101220'>
+    <svg id='railsSvg' style='position:absolute;inset:0;width:100%;height:100%;cursor:grab'>
+     <g id='railsStatic'></g><g id='railsDyn'></g><g id='railsTop'></g>
+    </svg>
+    <div class='maplegend'>
+     <span class='k'>Rails</span>
+     <span><i style='background:#d5dcec'></i>rail</span>
+     <span><i style='background:#c25f5a;height:5px'></i>occupied block</span>
+     <span><i style='background:#ffffff;width:8px;height:8px;border-radius:50%'></i>switch, set route white</span>
+     <span><i style='background:#c25f5a;width:8px;height:8px;border-radius:50%'></i>stop</span>
+     <span><i style='background:#d9b47a;width:8px;height:8px;border-radius:50%'></i>caution</span>
+     <span><i style='background:#57c78e;width:8px;height:8px;border-radius:50%'></i>clear</span>
+     <span><i style='background:#e09b95;height:5px'></i>consist on a job</span>
+     <span><i style='background:#8fb8e0;height:5px'></i>light engine</span>
+     <span class='k' style='letter-spacing:.06em'>drag to move &middot; wheel to zoom &middot; read-only: controls arrive with the next slice</span>
+    </div>
+    <div style='position:absolute;right:12px;top:12px;display:flex;align-items:center;gap:6px;
+     background:rgba(22,24,38,.92);border:1px solid var(--line);border-radius:6px;padding:6px 9px'>
+     <span class='k'>Size</span>
+     <button class='mini' data-act='railZoom' data-id='out' title='fit more railway on screen'>&minus;</button>
+     <button class='mini' data-act='railZoom' data-id='in' title='fewer kilometres, everything bigger'>+</button>
+     <span class='k' style='margin-left:6px'>Glyphs</span>
+     <button class='mini' data-act='railGlyph' data-id='down' title='smaller marks'>&minus;</button>
+     <button class='mini' data-act='railGlyph' data-id='up' title='bigger marks'>+</button>
+     <span class='k num' id='railScaleLabel' style='margin-left:6px'></span>
+    </div>
    </div>
   </div>
   <div class='surf' id='surfLog'>
@@ -495,20 +524,27 @@ function unpaidPill(x){
  return x.unpaid&&!x.logi&&x.state!=='Available'&&x.loadedCars>0
   ?` <span class='pill pun' title='Relocating received goods; delivery pays nothing'>unpaid</span>`:''}
 // ── lens / surface switching: Lens > Surface > Inspector, one back ───────
-// The inspector dock shows in Logistics only. (The Clearance lens left with the
-// #224 strip; the console returns RD-style in 0.9.)
+// The inspector dock shows in Logistics only. (Rails is the #224 console's read
+// slice; route controls arrive on it after the dispatch-screen design pass.)
 function dockVis(){$('dock').classList.toggle('hidden',lens!=='logi')}
 function setLens(l){lens=l;
  $('tabLogi').classList.toggle('on',l==='logi');
+ $('tabRails').classList.toggle('on',l==='rails');
  $('tabFleet').classList.toggle('on',l==='fleet');
  $('tabLog').classList.toggle('on',l==='log');
  $('surfMap').classList.toggle('on',l==='logi'&&surface==='map');
  $('surfYard').classList.toggle('on',l==='logi'&&surface==='yard');
+ $('surfRails').classList.toggle('on',l==='rails');
  $('surfFleet').classList.toggle('on',l==='fleet');
  $('surfLog').classList.toggle('on',l==='log');
  dockVis();
  renderStationBar();
- syncDock()}
+ syncDock();
+ if(l==='rails'){
+  // The surface was display:none until this moment, and a hidden rect measures
+  // 0x0 (floored to 200): re-measure the viewport now that it is visible.
+  if(railsVB){const [vw,vh]=railsViewport();railsVB[2]=vw;railsVB[3]=vh;clampRails();applyRailsVB()}
+  loadRails()}}
 function setSurface(s){surface=s;setLens('logi');
  if(s==='yard')pollYard(true)}
 function syncDock(){
@@ -529,6 +565,367 @@ function keepSelect(sel,items){const cur=sel.value;
  sel.innerHTML=items.map(v=>`<option value='${esc(v)}'>${esc(disp(v))}</option>`).join('');
  if([...sel.options].some(o=>o.value===cur))sel.value=cur}
 let crewTick=0,lastCrews=[];
+// ── the Rails map: the real railway, read-only (dispatch-lite slice one) ──
+// Geometry loads once per world; the server memoizes it and stamps an epoch
+// (its junction-book build count), and the live junctions feed carries the same
+// number, so a rebuilt world is spotted and refetched instead of drawn at a
+// stale origin. Live state rides the 5s refresh while the lens is open. World
+// x,z map to SVG with north up at a uniform scale, so distances stay honest.
+let railsGeo=null,railsB=null,railsVB=null,railsPollKey=null,railsEpochSeen=null,railsLoading=false;
+let lastTraffic=null,lastJns=null,lastSignals=null;
+// 1:1 (owner ruling): distances and angles read true in every direction.
+const RAIL_XS=1.0;
+// Scale and glyph size are DIALS, not constants: set on screen, remembered per
+// browser. FULL RD (owner ruling): geometry is the world, glyphs and line
+// weights are the screen. Lines stay thin and crisp at every zoom, marks hold
+// one size, and ZOOM carries the legibility.
+let RAIL_MPP=+localStorage.getItem('dleRailMpp')||7.0;
+let RAIL_G=+localStorage.getItem('dleRailGlyph')||1.0;
+function railSize(k){return k*RAIL_G}
+function setRailScale(mpp,glyph){
+ // The camera keeps its place through any dial or wheel change: scale the kept
+ // origin by the ratio the clamp actually allowed. Recentring on every click
+ // threw the dispatcher's pan away (the dials were unusable mid-yard).
+ const before=RAIL_MPP,keep=railsVB?[railsVB[0],railsVB[1]]:null;
+ RAIL_MPP=Math.min(20,Math.max(0.3,mpp));
+ RAIL_G=Math.min(4,Math.max(0.5,glyph));
+ localStorage.setItem('dleRailMpp',RAIL_MPP);
+ localStorage.setItem('dleRailGlyph',RAIL_G);
+ if(!railsGeo)return;
+ railsPollKey=null;
+ railsB.w=(railsB.maxX-railsB.minX)/RAIL_MPP*RAIL_XS+railSize(260);
+ railsB.h=(railsB.maxZ-railsB.minZ)/RAIL_MPP+railSize(260);
+ renderRailsStatic();
+ if(keep){
+  const ratio=before/RAIL_MPP;
+  const [vw,vh]=railsViewport();
+  railsVB=[keep[0]*ratio,keep[1]*ratio,vw,vh];
+  clampRails();applyRailsVB()}
+ else centreRails();
+ renderRailsTop();renderRailsDyn();
+ const l=$('railScaleLabel');
+ if(l)l.textContent=RAIL_MPP.toFixed(1)+' m/px · glyphs '+RAIL_G.toFixed(1)+'x'}
+function rxy(x,z){return [(x-railsB.minX)/RAIL_MPP*RAIL_XS,(railsB.maxZ-z)/RAIL_MPP]}
+async function loadRails(){
+ if(railsGeo||railsLoading)return;
+ railsLoading=true;
+ try{const g=await jget('/api/v1/trackmap');
+  if(!g||!g.lines||!g.lines.length){toast('track map is empty; is the world loaded?',true);return}
+  railsGeo=g;railsB=g.bounds;
+  // A fresh load answers the epoch question for good; future bumps must refetch.
+  railsEpochSeen=null;
+  railsB.w=(railsB.maxX-railsB.minX)/RAIL_MPP*RAIL_XS+railSize(260);
+  railsB.h=(railsB.maxZ-railsB.minZ)/RAIL_MPP+railSize(260);
+  renderRailsStatic();
+  centreRails();
+  renderRailsTop();
+  renderRailsDyn();
+  const l=$('railScaleLabel');
+  if(l)l.textContent=RAIL_MPP.toFixed(1)+' m/px · glyphs '+RAIL_G.toFixed(1)+'x'}
+ catch(e){toast('track map failed to load',true)}
+ finally{railsLoading=false}}
+function railsViewport(){const r=$('railsSvg').getBoundingClientRect();
+ return [Math.max(200,r.width),Math.max(200,r.height)]}
+function centreRails(){
+ const [vw,vh]=railsViewport();
+ railsVB=[railsB.w/2-vw/2,railsB.h/2-vh/2,vw,vh];
+ clampRails();applyRailsVB()}
+function clampRails(){
+ if(!railsVB||!railsB)return;
+ const m=260;
+ railsVB[0]=Math.min(Math.max(railsVB[0],-m),Math.max(-m,railsB.w-railsVB[2]+m));
+ railsVB[1]=Math.min(Math.max(railsVB[1],-m),Math.max(-m,railsB.h-railsVB[3]+m))}
+function applyRailsVB(){if(railsVB)$('railsSvg').setAttribute('viewBox',railsVB.map(v=>v.toFixed(1)).join(' '))}
+function renderRailsStatic(){
+ const g=$('railsStatic');if(!g||!railsGeo)return;
+ let h='';
+ // Full RD: every rail at its true position, one thin crisp line each. Casing
+ // pass first, then the bright core, so every crossing reads cleanly.
+ const paths=[];
+ for(const ln of railsGeo.lines){
+  const a=ln.pts||ln;
+  const w=[];
+  for(let i=0;i<a.length;i+=2)w.push([a[i],a[i+1]]);
+  const q=w.map(p=>rxy(p[0],p[1]));
+  if(q.length<2)continue;
+  paths.push({d:railPath(q).map(v=>v[0].toFixed(1)+','+v[1].toFixed(1)).join(' ')});}
+ for(const p of paths)
+  h+=`<polyline points='${p.d}' fill='none' stroke='#0d0f1a' stroke-width='${railSize(7)}' stroke-linecap='round' stroke-linejoin='round'/>`;
+ for(const p of paths)
+  h+=`<polyline points='${p.d}' fill='none' stroke='#b9c1d6' stroke-width='${railSize(4.5)}' stroke-linecap='round' stroke-linejoin='round'/>`;
+ g.innerHTML=h}
+// Everything stays loaded (owner ruling): the full railway, every mark, every
+// label, drawn once per zoom settle and untouched while the camera pans.
+function renderRailsTop(){
+ const g=$('railsTop');if(!g||!railsGeo)return;
+ let tp='';
+ // Signage: named tracks label themselves once the zoom gives them room.
+ for(const ln of (railsGeo.lines||[])){
+  if(!ln.id||ln.id[0]==='#')continue;
+  const q=[];
+  for(let i=0;i<ln.pts.length;i+=2)q.push(rxy(ln.pts[i],ln.pts[i+1]));
+  if(q.length<2||pathLen(q)<70)continue;
+  const m=q.length>>1;
+  const a=q[Math.max(0,m-1)],b=q[Math.min(q.length-1,m)];
+  const cx2=(a[0]+b[0])/2,cy2=(a[1]+b[1])/2;
+  let ang=Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI;
+  if(ang>90)ang-=180;if(ang<-90)ang+=180;
+  let nm=ln.id;
+  const dash=nm.indexOf('-');
+  if(dash>0&&SC[nm.slice(0,dash)]!==undefined)nm=nm.slice(dash+1);
+  tp+=`<text transform='translate(${cx2.toFixed(1)},${cy2.toFixed(1)}) rotate(${ang.toFixed(1)})' dy='-6'
+   text-anchor='middle' font-size='${(11*RAIL_G).toFixed(1)}' font-weight='600' fill='#9aa1b5'
+   stroke='#0d0f1a' stroke-width='${(3*RAIL_G).toFixed(1)}' paint-order='stroke'>${esc(nm)}</text>`}
+ for(const s of (railsGeo.stations||[])){
+  const q=rxy(s.x,s.z);
+  tp+=`<text x='${q[0].toFixed(1)}' y='${(q[1]-10).toFixed(1)}' text-anchor='middle'
+   font-size='${(26*RAIL_G).toFixed(1)}' font-weight='700' fill='${SC[s.id]||'#7f879c'}'
+   stroke='#0d0f1a' stroke-width='${(4*RAIL_G).toFixed(1)}' paint-order='stroke'>${esc(s.id)}</text>`}
+ g.innerHTML=tp}
+function renderRailsDyn(){
+ const g=$('railsDyn');if(!g)return;
+ if(!railsGeo){g.innerHTML='';return}
+ const tr=lastTraffic;
+ let h='';
+ // Occupied blocks paint red (owner ruling): where a train stands, the track
+ // shows it. Ids ride the geometry payload once; the live poll only says which
+ // of them have cars on them right now.
+ if(tr&&tr.occupied&&tr.occupied.length){
+  const occ=new Set(tr.occupied);
+  for(const ln of (railsGeo.lines||[])){
+   if(!ln.id||!occ.has(ln.id))continue;
+   const q=[];
+   for(let i=0;i<ln.pts.length;i+=2)q.push(rxy(ln.pts[i],ln.pts[i+1]));
+   if(q.length<2)continue;
+   const d=railPath(q).map(v=>v[0].toFixed(1)+','+v[1].toFixed(1)).join(' ');
+   h+=`<polyline points='${d}' fill='none' stroke='#c25f5a' stroke-width='${railSize(5)}' stroke-linecap='round' stroke-linejoin='round'/>`}}
+ // Far out, switch furniture only buries the signals, so it appears once the
+ // zoom is close enough to work points (owner ruling).
+ const showSw=RAIL_MPP<=2.5;
+ const live={};if(lastJns)for(const r of (lastJns.junctions||[]))live[r.index]=r;
+ const marks=[];
+ for(const j of (railsGeo.junctions||[])){
+  const lv=live[j.index];
+  // A plain track join is not a switch: nothing to throw, nothing to draw.
+  const nb=lv?lv.branches:((j.legs||[]).length-1);
+  if(nb<2)continue;
+  const p=rxy(j.x,j.z);
+  marks.push({kind:'jn',j,lv,x:p[0],y:p[1],ax:p[0],ay:p[1]})}
+ // Signals draw as state-coloured discs at their true positions. No facing
+ // arrows yet: the framework gives no honest facing for branch signals, and a
+ // triangle pointing the wrong way is worse than no triangle (owner history).
+ for(const sg of ((lastSignals&&lastSignals.signals)||[])){
+  if(sg.x==null)continue;
+  const q=rxy(sg.x,sg.z);
+  marks.push({kind:'sig',sg,x:q[0],y:q[1],ax:q[0],ay:q[1]})}
+ // A nudge, not a rearrangement: enough that two marks on one spot can both be
+ // read, little enough that nothing is anywhere it is not. Zoom does the rest.
+ spread(marks,railSize(30),railSize(18));
+ const jItems=marks.filter(m=>m.kind==='jn');
+ // Switches: a black disc with the track lines running THROUGH it (owner
+ // ruling), the set leg solid white and the others greyed and parted from the
+ // points by a gap, the way a panel shows a route that is not made.
+ if(showSw)for(const m of jItems)
+  h+=`<circle cx='${m.x.toFixed(1)}' cy='${m.y.toFixed(1)}' r='${railSize(8)}' fill='#07080e' stroke='#454c5e' stroke-width='${railSize(1.5)}'/>`;
+ if(showSw)for(const m of jItems){
+  const j=m.j,sel=m.lv?m.lv.branch:-999;
+  const legs=j.legs||[];
+  const toQ=l=>{const q=[];for(let i=0;i<l.pts.length;i+=2)q.push(rxy(l.pts[i],l.pts[i+1]));return q};
+  const armPx=railSize(60);
+  for(const leg of legs){
+   if(leg.branch<0||leg.branch===sel)continue;
+   const q=toQ(leg);if(q.length<2)continue;
+   const cut=skipAlong(railPath(clip(q,railSize(42))),railSize(12));
+   if(pathLen(cut)<railSize(8))continue;
+   h+=`<polyline points='${cut.map(v=>v[0].toFixed(1)+','+v[1].toFixed(1)).join(' ')}' fill='none' stroke='#5f6880' stroke-width='${railSize(3)}' stroke-linecap='butt' stroke-linejoin='round'/>`}
+  // The route that IS made: one bright line from the trunk THROUGH the switch
+  // onto the set branch. Where the white goes, the train goes.
+  const setLeg=legs.find(l=>l.branch===sel);
+  const trunk=legs.find(l=>l.branch<0);
+  for(const leg of [trunk,setLeg]){
+   if(!leg)continue;
+   const q=toQ(leg);if(q.length<2)continue;
+   const d=railPath(clip(q,leg===setLeg?armPx:railSize(34)))
+    .map(v=>v[0].toFixed(1)+','+v[1].toFixed(1)).join(' ');
+   h+=`<polyline points='${d}' fill='none' stroke='#ffffff' stroke-width='${railSize(5)}' stroke-linecap='round' stroke-linejoin='round'/>`}
+  // The dot (owner ask, corrected): it stands BESIDE the points, offset to the
+  // side the switch branches towards.
+  if(setLeg){
+   const J=rxy(j.x,j.z);
+   const ws=walkAlong(railPath(clip(toQ(setLeg),armPx)),railSize(20));
+   const wt=trunk?walkAlong(railPath(clip(toQ(trunk),railSize(34))),railSize(20)):null;
+   if(ws){
+    const ax=wt?-wt[1][0]:ws[1][0], ay=wt?-wt[1][1]:ws[1][1];
+    const latOf=w2=>ax*w2[1][1]-ay*w2[1][0];
+    const latSet=latOf(ws);
+    let sum=0,n=0;
+    for(const l of legs){
+     if(l.branch<0||l.branch===sel)continue;
+     const wu=walkAlong(railPath(clip(toQ(l),railSize(42))),railSize(20));
+     if(wu){sum+=latOf(wu);n++}}
+    const sgn=n?(latSet>=sum/n?1:-1):(latSet>=0?1:-1);
+    const dx2=J[0]+ax*railSize(16)-ay*sgn*railSize(10);
+    const dy2=J[1]+ay*railSize(16)+ax*sgn*railSize(10);
+    h+=`<circle cx='${dx2.toFixed(1)}' cy='${dy2.toFixed(1)}' r='${railSize(5)}' fill='#ffffff' stroke='#0d0f1a' stroke-width='${railSize(2)}'/>`}}
+  const t=`switch ${j.id}: `+(m.lv?('branch '+(sel+1)+' of '+m.lv.branches):'state unknown');
+  h+=`<g><circle cx='${m.x.toFixed(1)}' cy='${m.y.toFixed(1)}' r='${railSize(14)}' fill='transparent'/><title>${esc(t)}</title></g>`}
+ // Signals: the colour is the SEMANTIC state (stop/caution/clear/off), never a
+ // pack aspect id, so whichever signal pack a player runs reads the same here.
+ // A held signal wears a pale ring: that is dispatch's hand on it.
+ for(const m of marks){
+  if(m.kind!=='sig')continue;
+  const sg=m.sg,q=[m.x,m.y];
+  const col=sg.state==='stop'?'#c25f5a':sg.state==='caution'?'#d9b47a':sg.state==='clear'?'#57c78e':'#727a90';
+  const t=`${sg.key}: ${sg.state}${sg.held?' · held by dispatch':''}${sg.type?' · '+sg.type:''}${sg.junctionId?' · at '+sg.junctionId:''}`;
+  h+=`<g>${sg.held?`<circle cx='${q[0].toFixed(1)}' cy='${q[1].toFixed(1)}' r='${railSize(11)}' fill='none' stroke='#e8edf8' stroke-width='${railSize(1.8)}'/>`:''}
+   <circle cx='${q[0].toFixed(1)}' cy='${q[1].toFixed(1)}' r='${railSize(7)}' fill='${col}' stroke='#0d0f1a' stroke-width='${railSize(2)}'/>
+   <title>${esc(t)}</title></g>`}
+ if(!tr){g.innerHTML=h;return}
+ // Rolling stock the RD way (owner ruling): every car drawn AT ITS OWN SIZE, in
+ // its own place, on its own heading. A loco gets a nose so power reads at a
+ // glance, a car on a job carries its DESTINATION's station colour.
+ for(const c of (tr.consists||[])){
+  const jobCars=[];
+  for(const car of (c.cars||[])){
+   const q=rxy(car.x,car.z);
+   const [ux,uy]=screenDir(car.x,car.z,car.dx,car.dz);
+   const px2=-uy,py2=ux;
+   const hl=Math.max(railSize(4),(car.len||20)/RAIL_MPP/2);
+   const hw=Math.max(railSize(2.2),1.5/RAIL_MPP);
+   let col='#9aa0ae';
+   if(car.loco)col='#7fb3e8';
+   if(car.job){
+    const jb=lastJobs.find(v=>v.id===car.job);
+    let dest=jb&&jb.destination;
+    if(!dest){const mm=/^[A-Z]+-([A-Z]+)-/.exec(car.job);if(mm)dest=mm[1]}
+    col=(dest&&SC[dest])||'#e09b95'}
+   let pg;
+   if(car.loco){
+    pg=[[q[0]+ux*hl,q[1]+uy*hl],
+     [q[0]+ux*hl*0.45+px2*hw,q[1]+uy*hl*0.45+py2*hw],
+     [q[0]-ux*hl+px2*hw,q[1]-uy*hl+py2*hw],
+     [q[0]-ux*hl-px2*hw,q[1]-uy*hl-py2*hw],
+     [q[0]+ux*hl*0.45-px2*hw,q[1]+uy*hl*0.45-py2*hw]]}
+   else{
+    pg=[[q[0]+ux*hl+px2*hw,q[1]+uy*hl+py2*hw],
+     [q[0]-ux*hl+px2*hw,q[1]-uy*hl+py2*hw],
+     [q[0]-ux*hl-px2*hw,q[1]-uy*hl-py2*hw],
+     [q[0]+ux*hl-px2*hw,q[1]+uy*hl-py2*hw]]}
+   const d=pg.map(v=>v[0].toFixed(1)+','+v[1].toFixed(1)).join(' ');
+   const t=`${car.id||'car'}${car.type?' · '+car.type:''}${car.loco?' · power':''}${car.job?' · '+car.job:''}`;
+   h+=`<polygon points='${d}' fill='${col}' stroke='#0d0f1a' stroke-width='${railSize(1.2)}' stroke-linejoin='round'><title>${esc(t)}</title></polygon>`;
+   // The loco wears its own number (owner ask): dark on the light hull.
+   if(car.loco&&car.id){
+    let angL=Math.atan2(uy,ux)*180/Math.PI;
+    if(angL>90)angL-=180;if(angL<-90)angL+=180;
+    h+=`<text transform='translate(${q[0].toFixed(1)},${q[1].toFixed(1)}) rotate(${angL.toFixed(1)})' dy='3'
+     text-anchor='middle' font-size='${(9.5*RAIL_G).toFixed(1)}' font-weight='700' fill='#101828'
+     pointer-events='none'>${esc(car.id)}</text>`}
+   if(car.job)jobCars.push(car)}
+  // The job rides ON the train (owner ask), across the middle job car.
+  if(jobCars.length){
+   const mc=jobCars[jobCars.length>>1];
+   const q=rxy(mc.x,mc.z);
+   const [ux,uy]=screenDir(mc.x,mc.z,mc.dx,mc.dz);
+   let ang=Math.atan2(uy,ux)*180/Math.PI;
+   if(ang>90)ang-=180;if(ang<-90)ang+=180;
+   const x2=lastJobs.find(v=>v.id===mc.job);
+   h+=`<text transform='translate(${q[0].toFixed(1)},${q[1].toFixed(1)}) rotate(${ang.toFixed(1)})' dy='3.5'
+    text-anchor='middle' font-size='${(11*RAIL_G).toFixed(1)}' font-weight='700' fill='#ffe9c2'
+    stroke='#4a2b22' stroke-width='${(3*RAIL_G).toFixed(1)}' paint-order='stroke'>${esc(mc.job)}${x2&&x2.assignedTo?' · '+esc(x2.assignedTo):''}</text>`}}
+ g.innerHTML=h}
+// A world heading is not a screen heading; project two points and measure.
+function screenDir(x,z,dx,dz){
+ const a=rxy(x,z),b=rxy(x+(dx||1)*10,z+(dz||0)*10);
+ let ux=b[0]-a[0],uy=b[1]-a[1];const L=Math.hypot(ux,uy)||1;
+ return [ux/L,uy/L]}
+// One Chaikin pass rounds the ten-metre sampling shiver off every curve
+// without moving the line anywhere.
+function smooth(q){
+ if(!q||q.length<3)return q;
+ const o=[q[0]];
+ for(let i=0;i<q.length-1;i++){
+  const a=q[i],b=q[i+1];
+  o.push([a[0]*0.75+b[0]*0.25,a[1]*0.75+b[1]*0.25]);
+  o.push([a[0]*0.25+b[0]*0.75,a[1]*0.25+b[1]*0.75])}
+ o.push(q[q.length-1]);
+ return o}
+// Cut a projected path back to a given number of screen pixels.
+function clip(q,maxPx){
+ if(q.length<2)return q;
+ const out=[q[0]];let run=0;
+ for(let i=1;i<q.length;i++){
+  const dx=q[i][0]-q[i-1][0],dy=q[i][1]-q[i-1][1],L=Math.hypot(dx,dy);
+  if(run+L>=maxPx){const t=(maxPx-run)/L;out.push([q[i-1][0]+dx*t,q[i-1][1]+dy*t]);return out}
+  out.push(q[i]);run+=L}
+ return out}
+function pathLen(q){let t=0;for(let i=1;i<q.length;i++)t+=Math.hypot(q[i][0]-q[i-1][0],q[i][1]-q[i-1][1]);return t}
+// Drop the first PX of a path and keep the rest: what parts an unset branch
+// from the switch by a visible gap.
+function skipAlong(q,fromPx){
+ if(q.length<2)return q;
+ let run=0;
+ for(let i=1;i<q.length;i++){
+  const dx=q[i][0]-q[i-1][0],dy=q[i][1]-q[i-1][1],L=Math.hypot(dx,dy)||1e-6;
+  if(run+L>=fromPx){
+   const t=(fromPx-run)/L;
+   const out=[[q[i-1][0]+dx*t,q[i-1][1]+dy*t]];
+   for(let m=i;m<q.length;m++)out.push(q[m]);
+   return out}
+  run+=L}
+ return [q[q.length-1]]}
+// Walk a projected line a given number of screen pixels and report where that
+// lands plus the direction there. A stub that runs out is CARRIED ON the way
+// it was going, or every mark clamps back onto its switch.
+function walkAlong(q,dist){
+ if(!q||q.length<2)return null;
+ let run=0;
+ for(let i=1;i<q.length;i++){
+  const dx=q[i][0]-q[i-1][0],dy=q[i][1]-q[i-1][1],L=Math.hypot(dx,dy)||1e-6;
+  if(run+L>=dist){
+   const t=(dist-run)/L;
+   return [[q[i-1][0]+dx*t,q[i-1][1]+dy*t],[dx/L,dy/L]]}
+  run+=L}
+ const n=q.length-1;
+ const dx=q[n][0]-q[n-1][0],dy=q[n][1]-q[n-1][1],L=Math.hypot(dx,dy)||1e-6;
+ const ux=dx/L,uy=dy/L,over=dist-run;
+ return [[q[n][0]+ux*over,q[n][1]+uy*over],[ux,uy]]}
+// EVERY rail on this map goes through here. Full RD: no artificial offsets,
+// the line IS the track; smoothing only.
+function railPath(q){return smooth(q)}
+// Push crowded marks apart until each has room, anchored so geography never
+// lies: marks with room never move, crowded throats fan by a hard-capped nudge.
+function spread(items,minSep,limit){
+ if(items.length<2)return items;
+ const cell=minSep;
+ for(let round=0;round<60;round++){
+  const g=new Map();
+  for(const m of items){
+   const k=Math.floor(m.x/cell)+':'+Math.floor(m.y/cell);
+   let b=g.get(k);if(!b)g.set(k,b=[]);b.push(m)}
+  let hits=0;
+  for(let i=0;i<items.length;i++){
+   const m=items[i],cx=Math.floor(m.x/cell),cy=Math.floor(m.y/cell);
+   for(let ax=-1;ax<=1;ax++)for(let ay=-1;ay<=1;ay++){
+    const b=g.get((cx+ax)+':'+(cy+ay));
+    if(!b)continue;
+    for(const o of b){
+     if(o===m)continue;
+     let dx=m.x-o.x,dy=m.y-o.y,d=Math.hypot(dx,dy);
+     if(d>=minSep)continue;
+     if(d<0.01){
+      const a=(i%8)*0.785398;dx=Math.cos(a);dy=Math.sin(a);d=1}
+     const push=(minSep-d)*(m.fix||o.fix?0.6:0.3);
+     if(!m.fix){m.x+=dx/d*push;m.y+=dy/d*push}
+     if(!o.fix){o.x-=dx/d*push;o.y-=dy/d*push}
+     hits++}}}
+  for(const m of items){
+   if(m.fix)continue;
+   m.x+=(m.ax-m.x)*0.03;m.y+=(m.ay-m.y)*0.03;
+   const dx=m.x-m.ax,dy=m.y-m.ay,d=Math.hypot(dx,dy);
+   if(d>limit){m.x=m.ax+dx/d*limit;m.y=m.ay+dy/d*limit}}
+  if(!hits)break}
+ return items}
 async function refresh(){
  let state,jobs,econ,hist,crews;
  // Crew names change on join and leave only; poll them every 6th cycle (30s)
@@ -599,6 +996,27 @@ async function refresh(){
  pollYard();
  const hKey=JSON.stringify(hist);
  if(last.hist!==hKey){last.hist=hKey;renderLog(hist)}
+ // Rails live state, only while someone is looking at it. The junctions feed
+ // carries the geometry epoch: a mismatch means the world rebuilt (same save,
+ // maybe a new origin), so the map in hand is refetched instead of trusted.
+ // No geometry in hand means RETRY, not give up: a load attempted at the menu
+ // or mid-load legitimately comes back empty, and the poll is the retry.
+ if(lens==='rails'){
+  if(!railsGeo){loadRails();return}
+  try{[lastTraffic,lastJns,lastSignals]=await Promise.all([
+   jget('/api/v1/traffic'),jget('/api/v1/junctions'),jget('/api/v1/signals')])}catch(e){}
+  if(lastJns&&railsGeo.epoch!=null&&lastJns.epoch!=null
+   &&lastJns.epoch!==railsGeo.epoch&&lastJns.epoch!==railsEpochSeen){
+   // Remembering which epoch was chased stops a refetch every five seconds
+   // forever if the two payloads ever disagree for a reason we did not foresee.
+   railsEpochSeen=lastJns.epoch;
+   railsGeo=null;
+   // A dead world must not keep drawing as a live one while the refetch runs.
+   $('railsStatic').innerHTML='';$('railsDyn').innerHTML='';$('railsTop').innerHTML='';
+   loadRails();return}
+  const pollKey=(lastJns?lastJns.version:0)+'|'+(lastSignals?lastSignals.version:0)
+   +'|'+JSON.stringify(lastTraffic);
+  if(pollKey!==railsPollKey){railsPollKey=pollKey;renderRailsDyn()}}
 }
 // ── haul lane: the whole board in one strip, filter chips included ───────
 function laneCard(x){
@@ -1268,6 +1686,8 @@ function crewVal(id){const i=$('a_'+id);return i&&i.value?i.value:null}
 const actions={
  lens:(id)=>{setLens(id)},
  backMap:()=>backToMap(),
+ railZoom:(id,el)=>setRailScale(RAIL_MPP*(el.dataset.id==='in'?0.7:1/0.7),RAIL_G),
+ railGlyph:(id,el)=>setRailScale(RAIL_MPP,RAIL_G*(el.dataset.id==='up'?1.25:0.8)),
  sheet:(id,el)=>{jmSheet=el.dataset.id;renderYard()},
  saveNote:async(id,el)=>{const jid=el.dataset.id;
   const t=($('note_'+jid)||{}).value||'';
@@ -1558,6 +1978,53 @@ document.addEventListener('keydown',e=>{
  if(t&&(t.tagName==='INPUT'||t.tagName==='SELECT'||t.tagName==='TEXTAREA'))return;
  if(lens==='logi'&&surface==='yard')backToMap()});
 syncDock();
+// The Rails map moves ONLY when the dispatcher drags it: panning is 1:1 with
+// the mouse and the drawing never rebuilds mid-gesture, only the viewBox moves.
+// Zoom answers on the frame it is asked; the redraw at the new scale follows
+// once the wheel stops, because rebuilding per wheel notch is exactly the
+// stutter the old dispatch map had.
+(function(){
+ const svg=$('railsSvg');if(!svg)return;
+ let panning=false,px=0,py=0;
+ svg.addEventListener('mousedown',e=>{panning=true;px=e.clientX;py=e.clientY;svg.style.cursor='grabbing'});
+ let pend=1,settle=null;
+ svg.addEventListener('wheel',e=>{
+  if(!railsVB)return;
+  e.preventDefault();
+  let k=e.deltaY<0?1.15:1/1.15;
+  // The scale has limits, so the GESTURE respects them too, or the settle pass
+  // scales the camera by a factor the clamp never allowed and the view
+  // teleports across the map (that was the full-zoom bug).
+  const target=Math.min(RAIL_MPP/0.3,Math.max(RAIL_MPP/20,pend*k));
+  k=target/pend;
+  if(Math.abs(k-1)<0.0005)return;
+  pend=target;
+  const r=svg.getBoundingClientRect();
+  const cx=railsVB[0]+(e.clientX-r.left)/r.width*railsVB[2];
+  const cy=railsVB[1]+(e.clientY-r.top)/r.height*railsVB[3];
+  railsVB[0]=cx-(cx-railsVB[0])/k;railsVB[1]=cy-(cy-railsVB[1])/k;
+  railsVB[2]/=k;railsVB[3]/=k;
+  applyRailsVB();
+  clearTimeout(settle);
+  settle=setTimeout(()=>{
+   const f=pend;pend=1;
+   // Hidden surfaces measure wrong; a settle that fires after a lens switch
+   // must not rebuild against a 0x0 rect.
+   if(lens!=='rails')return;
+   setRailScale(RAIL_MPP/f,RAIL_G)},170)},{passive:false});
+ window.addEventListener('mouseup',()=>{panning=false;svg.style.cursor='grab'});
+ window.addEventListener('mousemove',e=>{
+  if(!panning||!railsVB)return;
+  railsVB[0]-=(e.clientX-px);
+  railsVB[1]-=(e.clientY-py);
+  px=e.clientX;py=e.clientY;clampRails();applyRailsVB()});
+ window.addEventListener('resize',()=>{
+  // Resizes while another lens is up would measure the hidden rect; the lens
+  // re-measures itself on entry instead.
+  if(!railsVB||lens!=='rails')return;
+  const [vw,vh]=railsViewport();
+  railsVB[2]=vw;railsVB[3]=vh;clampRails();applyRailsVB()});
+})();
 refresh();setInterval(refresh,5000);
 </script></body></html>
 ";

@@ -28,7 +28,20 @@ namespace DLE.Dispatch
         /// callers can skip rebuilding payloads for a railway that has not moved.</summary>
         public static int Version;
 
+        /// <summary>Counts successful rebuilds. A reload of the SAME save rebuilds the
+        /// same railway under a possibly different world origin, so anything that bakes
+        /// positions in (the board's geometry copy, TrackMap's bytes) keys its staleness
+        /// off this, not off the track hash.</summary>
+        public static int BuildCount { get; private set; }
+
         private static Junction[] _junctions = Array.Empty<Junction>();
+
+        /// <summary>The live array, registry-ordered. TrackMap builds its switch-leg
+        /// geometry from this so ONE indexing rules every feed.</summary>
+        internal static Junction[] Junctions
+        {
+            get { EnsureHooked(); return _junctions; }
+        }
 
         public static List<JunctionInfo> All()
         {
@@ -77,6 +90,7 @@ namespace DLE.Dispatch
             if (_junctions.Length > 0)
             {
                 Version++;
+                BuildCount++;
                 Main.Log($"[Rails] junction book built: {_junctions.Length} switches.");
             }
             // A railway that disappeared is a change too: without this bump a client
