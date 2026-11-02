@@ -416,13 +416,30 @@ namespace DLE.Dispatch
                 }
                 if (method == "GET" && path == "/api/v1/junctions")
                 {
+                    // Rows FIRST: All() runs EnsureHooked, which bumps BuildCount on the
+                    // first touch of a rebuilt world. Anonymous members evaluate in
+                    // source order, so reading epoch before the rows would pair the new
+                    // world's switches with the previous epoch and the board would draw
+                    // them on stale-origin geometry.
+                    var jnRows = JunctionBook.All();
                     Json(ctx, 200, new
                     {
                         version = JunctionBook.Version,
-                        junctions = JunctionBook.All(),
+                        epoch = JunctionBook.BuildCount,
+                        junctions = jnRows,
                     });
                     return;
                 }
+                if (method == "GET" && path == "/api/v1/trackmap")
+                {
+                    // Pre-serialized and memoized per world inside TrackMap; the bytes
+                    // go out as-is, bypassing the 2s payload cache on purpose.
+                    ctx.RespStatus = 200;
+                    ctx.RespType = "application/json";
+                    ctx.RespBytes = TrackMap.GeometryBytes();
+                    return;
+                }
+                if (method == "GET" && path == "/api/v1/traffic") { Json(ctx, 200, TrackMap.TrafficPayload()); return; }
 
                 // Dispatcher note (#225): free text typed on the Desk, printed as a
                 // DISPATCH page in the booklet. Shows on the next fax or print; live
@@ -1866,7 +1883,8 @@ namespace DLE.Dispatch
 
         private static readonly HashSet<string> CacheablePaths = new HashSet<string>(StringComparer.Ordinal)
         { "/api/v1/state", "/api/v1/economy", "/api/v1/options", "/api/v1/jobs", "/api/v1/players",
-          "/api/v1/orders", "/api/v1/crews", "/api/v1/packets", "/api/v1/signals", "/api/v1/junctions" };
+          "/api/v1/orders", "/api/v1/crews", "/api/v1/packets", "/api/v1/signals", "/api/v1/junctions",
+          "/api/v1/traffic" };
         private static readonly Dictionary<string, (float at, byte[] bytes)> _payloadCache =
             new Dictionary<string, (float, byte[])>(StringComparer.Ordinal);
 
