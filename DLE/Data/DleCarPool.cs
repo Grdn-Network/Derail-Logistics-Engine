@@ -606,14 +606,16 @@ namespace DLE.Data
             // cap and shrink the repack by exactly that many phantom cars.
             PruneDeadGuids();
 
-            // Floors first, while empty tracks are still plentiful: the random packing
+            // Floors first, while empty tracks are still plentiful: the block packing
             // below would otherwise consume the tracks a niche family needs.
             var spawnedCars = new List<TrainCar>();
             yield return SpawnFloorsRoutine(claimed, spawnedCars, n => totalSpawned += n);
 
             // Each producer offers its empty storage tracks, longest first; each track is
-            // packed with a random mix of the cargos that producer ships. Consumers with
-            // no outputs offer nothing and stay clear for deliveries.
+            // packed as a solid block of one cargo that producer ships, the cargos taking
+            // turns by allocated track length. Consumers with no outputs offer nothing
+            // and stay clear for deliveries.
+            var blockMeters = new Dictionary<string, double>(StringComparer.Ordinal);
             var offers = new List<(StationController sc, Economy.FacilityDef facility, Queue<JobTrack> tracks)>();
             foreach (var facility in Economy.EconomyState.Instance.Facilities.Values)
             {
@@ -650,7 +652,7 @@ namespace DLE.Data
 
                     // One failed station must not kill the whole map's respawn: a silent
                     // coroutine death here is exactly what left stacked cuts unvalidated.
-                    try { totalSpawned += PackTrack(offer.sc, offer.facility, track, claimed, spawnedCars); }
+                    try { totalSpawned += PackTrack(offer.sc, offer.facility, track, claimed, spawnedCars, blockMeters); }
                     catch (Exception ex)
                     {
                         Main.LogAlways($"[CarPool] {offer.facility.YardId}: packing {track.ID?.FullDisplayID} failed: {ex.GetType().Name}: {ex.Message}");
@@ -895,14 +897,15 @@ namespace DLE.Data
         }
 
         /// <summary>
-        /// Fill one empty storage track with a random mix of empty cars matching the
+        /// Fill one empty storage track with a SOLID BLOCK of empty cars for one of the
         /// producer's outputs, up to the configured fill fraction of the track and the
         /// pool cap. The track was empty when collected and is re-checked here; the cut
         /// spawns Strict from the low anchor, trimming itself shorter if the spawner
         /// refuses, so a partially blocked track yields a shorter cut instead of nothing.
         /// </summary>
         private int PackTrack(StationController station, Economy.FacilityDef facility,
-            JobTrack track, IDictionary<JobTrack, float> claimed, List<TrainCar> collector)
+            JobTrack track, IDictionary<JobTrack, float> claimed, List<TrainCar> collector,
+            IDictionary<string, double> blockMeters)
         {
             int cap = Math.Max(0, Economy.RecipeProvider.Tuning.maxPoolCars);
             int room = cap - _guids.Count;
@@ -913,6 +916,7 @@ namespace DLE.Data
 
             // Livery pools per output cargo; outputs nothing can carry are skipped.
             var perCargo = new List<System.Collections.Generic.IList<TrainCarLivery>>();
+            var perCargoKeys = new List<string>();
             foreach (var cargo in facility.Outputs)
             {
                 // Empty containers must never drive spawning. They are listed as an output
@@ -937,7 +941,11 @@ namespace DLE.Data
                 var forCargo = new List<TrainCarLivery>();
                 foreach (var ct in carTypes)
                     if (ct?.liveries != null && ct.liveries.Count > 0) forCargo.AddRange(ct.liveries);
-                if (forCargo.Count > 0) perCargo.Add(forCargo);
+                if (forCargo.Count > 0)
+                {
+                    perCargo.Add(forCargo);
+                    perCargoKeys.Add(station.stationInfo.YardID + "|" + cargo);
+                }
             }
             if (perCargo.Count == 0) return 0;
 
@@ -945,11 +953,18 @@ namespace DLE.Data
             double usable = track.length * fillPercent / 100.0 - 10.0;
             if (usable <= 0) return 0;
 
-            // Draw random cars until the next one no longer fits the fill target.
+            // One output per track (0.8 ruling: no more random blocking). The mixed
+            // jumble existed so yardmasters had sorting to do; with the director picking
+            // cars itself, a packed track must be a block it can take whole. Liveries
+            // still vary inside the block. The block goes to the output with the fewest
+            // METERS allocated this sweep: an allocation ledger, never a count of cars
+            // standing, because physical counts double-count car types two outputs
+            // share and miss cars spawned a frame ago, and both starved outputs.
+            int pick = PickBlock(station.stationInfo.YardID, perCargoKeys, blockMeters);
+            var set = perCargo[pick];
             var liveries = new List<TrainCarLivery>();
             while (liveries.Count < room)
             {
-                var set = perCargo[UnityEngine.Random.Range(0, perCargo.Count)];
                 liveries.Add(set[UnityEngine.Random.Range(0, set.Count)]);
                 if (CarSpawner.Instance.GetTotalCarLiveriesLength(liveries, true) > usable)
                 {
@@ -978,13 +993,34 @@ namespace DLE.Data
             foreach (var tc in spawned)
                 if (tc.logicCar?.carGuid != null)
                     _guids.Add(tc.logicCar.carGuid);
-            claimed[track] = ClaimedOn(claimed, track) + CarSpawner.Instance.GetTotalCarLiveriesLength(
+            float spawnedLength = CarSpawner.Instance.GetTotalCarLiveriesLength(
                 spawned.Select(tc => tc.carLivery).ToList(), true);
+            claimed[track] = ClaimedOn(claimed, track) + spawnedLength;
+            blockMeters.TryGetValue(perCargoKeys[pick], out var had);
+            blockMeters[perCargoKeys[pick]] = had + spawnedLength;
             collector?.AddRange(spawned);
 
             Main.Log($"[CarPool] packed {spawned.Count} empties at {station.stationInfo.YardID} " +
                      $"track {track.ID?.FullDisplayID} (pool now {_guids.Count}).");
             return spawned.Count;
+        }
+
+        /// <summary>Index of the output with the fewest meters allocated this sweep.
+        /// Ties (a fresh yard) start from a position derived from the yard id, so the
+        /// output listed first does not take every station's longest track.</summary>
+        private static int PickBlock(string yardId, List<string> keys, IDictionary<string, double> blockMeters)
+        {
+            int start = 0;
+            foreach (var ch in yardId ?? "") start += ch;
+            int best = -1;
+            double bestMeters = 0;
+            for (int k = 0; k < keys.Count; k++)
+            {
+                int i = (start + k) % keys.Count;
+                blockMeters.TryGetValue(keys[i], out var m);
+                if (best < 0 || m < bestMeters) { best = i; bestMeters = m; }
+            }
+            return best;
         }
 
         [Serializable]
