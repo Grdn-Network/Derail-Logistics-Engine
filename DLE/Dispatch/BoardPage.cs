@@ -571,7 +571,7 @@ let crewTick=0,lastCrews=[];
 // number, so a rebuilt world is spotted and refetched instead of drawn at a
 // stale origin. Live state rides the 5s refresh while the lens is open. World
 // x,z map to SVG with north up at a uniform scale, so distances stay honest.
-let railsGeo=null,railsB=null,railsVB=null,railsPollKey=null,railsEpochSeen=null,railsLoading=false;
+let railsGeo=null,railsB=null,railsVB=null,railsPollKey=null,railsEpochSeen=null,railsLoading=false,railsPartialTries=0,railsKeepCam=false;
 let lastTraffic=null,lastJns=null,lastSignals=null;
 // 1:1 (owner ruling): distances and angles read true in every direction.
 const RAIL_XS=1.0;
@@ -614,16 +614,18 @@ async function loadRails(){
   railsGeo=g;railsB=g.bounds;
   // A fresh load answers the epoch question for good; future bumps must refetch.
   railsEpochSeen=null;
+  if(!g.partial)railsPartialTries=0;
   railsB.w=(railsB.maxX-railsB.minX)/RAIL_MPP*RAIL_XS+railSize(260);
   railsB.h=(railsB.maxZ-railsB.minZ)/RAIL_MPP+railSize(260);
   renderRailsStatic();
-  centreRails();
+  // A partial-map retry keeps the player's view; only a first load or a new world recentres.
+  if(railsKeepCam&&railsVB){clampRails();applyRailsVB()}else centreRails();
   renderRailsTop();
   renderRailsDyn();
   const l=$('railScaleLabel');
   if(l)l.textContent=RAIL_MPP.toFixed(1)+' m/px · glyphs '+RAIL_G.toFixed(1)+'x'}
  catch(e){toast('track map failed to load',true)}
- finally{railsLoading=false}}
+ finally{railsLoading=false;railsKeepCam=false}}
 function railsViewport(){const r=$('railsSvg').getBoundingClientRect();
  return [Math.max(200,r.width),Math.max(200,r.height)]}
 function centreRails(){
@@ -1003,6 +1005,12 @@ async function refresh(){
  // or mid-load legitimately comes back empty, and the poll is the retry.
  if(lens==='rails'){
   if(!railsGeo){loadRails();return}
+  // A partial map (stations or track names still loading) draws, but it is a
+  // placeholder: fetch again until the server says the railway is whole. The
+  // drawing stays up meanwhile; loadRails redraws on success. Six tries (about
+  // 30 s) and then it stands: a fault that never clears must not rebuild the
+  // whole railway on the host every five seconds forever.
+  if(railsGeo.partial&&!railsLoading&&railsPartialTries<6){railsPartialTries++;railsKeepCam=true;railsGeo=null;loadRails();return}
   try{[lastTraffic,lastJns,lastSignals]=await Promise.all([
    jget('/api/v1/traffic'),jget('/api/v1/junctions'),jget('/api/v1/signals')])}catch(e){}
   if(lastJns&&railsGeo.epoch!=null&&lastJns.epoch!=null
@@ -1010,7 +1018,7 @@ async function refresh(){
    // Remembering which epoch was chased stops a refetch every five seconds
    // forever if the two payloads ever disagree for a reason we did not foresee.
    railsEpochSeen=lastJns.epoch;
-   railsGeo=null;
+   railsGeo=null;railsPartialTries=0;
    // A dead world must not keep drawing as a live one while the refetch runs.
    $('railsStatic').innerHTML='';$('railsDyn').innerHTML='';$('railsTop').innerHTML='';
    loadRails();return}

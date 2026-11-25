@@ -166,19 +166,23 @@ namespace DLE.Dispatch
             }
 
             var epoch = JunctionBook.BuildCount;
+            // A build with missing pieces is served but NEVER baked: memoizing a map
+            // without stations, names or switch legs would keep it broken all session.
+            // It also says so: the board keeps a map until the epoch moves, so a
+            // partial map stamped with a good epoch would stick just as surely there.
+            bool partial = stations.Count == 0 || names.Count == 0 || stubFaults > 0;
             var payload = new
             {
                 hash,
                 epoch,
+                partial,
                 lines = lineOut,
                 stations,
                 junctions = js,
                 bounds = new { minX, maxX, minZ, maxZ }
             };
             var bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload));
-            // A build with missing pieces is served but NEVER baked: memoizing a map
-            // without stations, names or switch legs would keep it broken all session.
-            if (stations.Count == 0 || names.Count == 0 || stubFaults > 0)
+            if (partial)
             {
                 Main.Log($"[TrackMap] built against a world still settling ({stations.Count} station(s), "
                     + $"{names.Count} track name(s), {stubFaults} leg fault(s)); serving unmemoized.");
@@ -256,6 +260,19 @@ namespace DLE.Dispatch
 
         public static object TrafficPayload()
         {
+            // JobsManager and TrainCarRegistry AUTO-CREATE when read outside a world
+            // (their AllowAutoCreate names them), and a board left on the Rails lens
+            // keeps polling this through exit-to-menu and the next load, including a
+            // former host's board while that machine loads into someone else's session.
+            // No live world, no reads: answer an empty picture.
+            bool live = false;
+            try
+            {
+                live = WorldStreamingInit.Instance != null && WorldStreamingInit.IsLoaded
+                    && StationController.allStations != null && StationController.allStations.Count > 0;
+            }
+            catch { }
+            if (!live) return new { consists = new List<object>(), occupied = new List<string>() };
             try
             {
                 var move = WorldMover.currentMove;

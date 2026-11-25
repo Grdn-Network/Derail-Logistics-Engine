@@ -182,6 +182,59 @@ namespace DLE.Data
                 (d.LiveJob == null || d.LiveJob.State == DV.ThingTypes.JobState.Available));
         }
 
+        /// <summary>
+        /// A saved haul that can't come back settles its ledger as it dies, whatever the
+        /// reason. Surviving cars unload in place and their carloads go back to the origin
+        /// pile as the cargo actually aboard, paid or imported as the haul was, and their
+        /// plates clear. Carloads on cars that didn't survive the load are lost with them,
+        /// and the log says so. Without this a dropped haul stood loaded, jobless and
+        /// unusable forever while the origin pile stayed short.
+        /// </summary>
+        private static void SettleDropped(JobSnapshot snap, Dictionary<string, TrainCar> byGuid, string why)
+        {
+            JobUtils.EnsureCounterPast(snap.JobId);
+            var econ = Economy.EconomyState.Instance;
+            bool originKnown = snap.OriginYardId != null && econ.Facilities.ContainsKey(snap.OriginYardId);
+            var back = new Dictionary<(CargoType cargo, bool paid), int>();
+            int survivors = 0, missing = 0;
+            void Settle(IEnumerable<string> guids, bool paid)
+            {
+                if (guids == null) return;
+                foreach (var guid in guids)
+                {
+                    if (guid == null || !byGuid.TryGetValue(guid, out var tc) || tc == null) { missing++; continue; }
+                    survivors++;
+                    var c = tc.logicCar;
+                    if (c != null && c.LoadedCargoAmount > 0f)
+                    {
+                        var aboard = c.CurrentCargoTypeInCar;
+                        c.UnloadCargo(c.LoadedCargoAmount, aboard);
+                        back.TryGetValue((aboard, paid), out var n);
+                        back[(aboard, paid)] = n + 1;
+                    }
+                    tc.UpdateJobIdOnCarPlates(string.Empty);
+                }
+            }
+            if (snap.Lines != null && snap.Lines.Count > 0)
+                foreach (var ls in snap.Lines) Settle(ls.CarGuids, !ls.Unpaid);
+            else
+                Settle(snap.CarGuids, !snap.UnpaidMove);
+
+            float returned = 0f;
+            int lostAboard = 0;
+            foreach (var kv in back)
+            {
+                if (originKnown) returned += econ.ReturnSupply(snap.OriginYardId, kv.Key.cargo, kv.Value, kv.Key.paid);
+                else lostAboard += kv.Value;
+            }
+            Main.LogAlways($"[JobStore] {snap.JobId}: {why}; job dropped." +
+                (survivors > 0 ? $" {survivors} car(s) freed" : "") +
+                (returned > 0f ? $", {returned:0} carload(s) back at {snap.OriginYardId}" : "") +
+                (missing > 0 ? $"; {missing} car(s) missing with any cargo aboard" : "") +
+                (lostAboard > 0 ? $"; {lostAboard} carload(s) lost, {snap.OriginYardId} is no longer a station" : "") +
+                ". The crew's booklet is gone.");
+        }
+
         private static bool RestoreOne(JobSnapshot snap, Dictionary<string, TrainCar> byGuid, ref int retaken)
         {
             if (string.IsNullOrEmpty(snap.JobId) || snap.CarGuids == null) return false;
@@ -191,7 +244,7 @@ namespace DLE.Data
             var dest = StationController.GetStationByYardID(snap.DestYardId);
             if (origin == null || dest == null || !Enum.TryParse<CargoType>(snap.Cargo, out var cargo))
             {
-                Main.LogAlways($"[JobStore] {snap.JobId}: station or cargo no longer resolves; skipped.");
+                SettleDropped(snap, byGuid, "station or cargo no longer resolves");
                 return false;
             }
 
@@ -204,12 +257,12 @@ namespace DLE.Data
                 foreach (var ls in snap.Lines)
                 {
                     if (!Enum.TryParse<CargoType>(ls.Cargo, out var lineCargo))
-                    { Main.LogAlways($"[JobStore] {snap.JobId}: line cargo {ls.Cargo} no longer resolves; job dropped."); JobUtils.EnsureCounterPast(snap.JobId); return false; }
+                    { SettleDropped(snap, byGuid, $"line cargo {ls.Cargo} no longer resolves"); return false; }
                     var line = new Jobs.CargoLine { Cargo = lineCargo, Pay = ls.Pay, Unpaid = ls.Unpaid, Loaded = ls.Loaded };
                     foreach (var guid in ls.CarGuids ?? new List<string>())
                     {
                         if (!byGuid.TryGetValue(guid, out var tc) || tc.logicCar == null)
-                        { Main.LogAlways($"[JobStore] {snap.JobId}: a manifest car is missing after load; job dropped."); JobUtils.EnsureCounterPast(snap.JobId); return false; }
+                        { SettleDropped(snap, byGuid, "a manifest car is missing after load"); return false; }
                         line.CarIds.Add(tc.logicCar.ID);
                         mixedCars.Add(tc);
                     }
@@ -217,6 +270,7 @@ namespace DLE.Data
                 }
                 bool mixedOk = DirectHaulGenerator.TryRebuildMixed(origin, dest, lines, mixedCars,
                     snap.JobId, snap.Wage, snap.BonusTime, snap.SpawnTrackDisplay);
+                if (!mixedOk) SettleDropped(snap, byGuid, "the mixed haul could not be rebuilt");
                 if (mixedOk)
                 {
                     JobUtils.EnsureCounterPast(snap.JobId);
@@ -246,11 +300,10 @@ namespace DLE.Data
                 // bring empties; anything else with missing cars is unrecoverable.
                 if (!(snap.IncludeLoadTask && snap.CarGuids.Count == 0))
                 {
-                    // Advance the route counter past this dropped ID even though it did not
-                    // rebuild, so a future job cannot be minted with the same ID and inherit
-                    // this one's still-persisted crew assignment.
-                    JobUtils.EnsureCounterPast(snap.JobId);
-                    Main.LogAlways($"[JobStore] {snap.JobId}: only {cars.Count}/{snap.CarGuids.Count} cars found after load; job dropped. The crew's booklet is gone.");
+                    // The settle also advances the route counter past this dropped ID,
+                    // so a future job can't be minted with the same ID and inherit this
+                    // one's still-persisted crew assignment.
+                    SettleDropped(snap, byGuid, $"only {cars.Count}/{snap.CarGuids.Count} cars found after load");
                     return false;
                 }
             }
@@ -258,6 +311,7 @@ namespace DLE.Data
             bool ok = DirectHaulGenerator.TryRebuild(origin, dest, cars, cargo,
                 snap.JobId, snap.Wage, snap.BonusTime, snap.SpawnTrackDisplay,
                 snap.IncludeLoadTask, snap.PlannedCars);
+            if (!ok) SettleDropped(snap, byGuid, "the haul could not be rebuilt");
             if (ok)
             {
                 JobUtils.EnsureCounterPast(snap.JobId);

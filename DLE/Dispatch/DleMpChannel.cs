@@ -41,10 +41,29 @@ namespace DLE.Dispatch
         public static readonly Dictionary<string, int> ClientJobCars =
             new Dictionary<string, int>(StringComparer.Ordinal);
 
-        // Attach packets that arrived before DVMP delivered the job itself; retried on
-        // each later packet (attaches trail creations by minutes, so this is a corner).
+        // Attach packets that arrived before DVMP delivered the job itself. Retried on
+        // every later DLE packet AND on the client sweeper's 3 s loop, so a quiet map
+        // (nothing else posted) can't strand the booklet's real cars.
         private static readonly Dictionary<string, string> _pendingAttaches =
             new Dictionary<string, string>(StringComparer.Ordinal);
+
+        /// <summary>Client sweeper hook: apply any attach whose job has arrived. Waits
+        /// for a live world: the lookups read JobsManager and TrainCarRegistry, which
+        /// auto-create when read mid-load, and attaches do park during a join.</summary>
+        internal static void RetryPendingAttaches()
+        {
+            if (_pendingAttaches.Count == 0) return;
+            try
+            {
+                if (WorldStreamingInit.Instance == null || !WorldStreamingInit.IsLoaded ||
+                    StationController.allStations == null || StationController.allStations.Count == 0)
+                    return;
+            }
+            catch { return; }
+            foreach (var kv in _pendingAttaches.ToList())
+                if (TryApplyAttach(kv.Key, kv.Value))
+                    _pendingAttaches.Remove(kv.Key);
+        }
 
         // CLIENT side: the host's assignment lock, synced at hello and on every toggle.
         // Drives the local paper sweep (#73): when the lock is on, Company Haul papers
@@ -202,10 +221,7 @@ namespace DLE.Dispatch
             }
 
             // Older stragglers may become appliable once any later packet arrives.
-            if (_pendingAttaches.Count > 0)
-                foreach (var kv in _pendingAttaches.ToList())
-                    if (TryApplyAttach(kv.Key, kv.Value))
-                        _pendingAttaches.Remove(kv.Key);
+            RetryPendingAttaches();
 
             if (printBooklet && !PrintFaxedBooklet(jobId) && !_pendingFaxes.ContainsKey(jobId))
             {
@@ -453,6 +469,8 @@ namespace DLE.Dispatch
             while (true)
             {
                 yield return wait;
+                try { DleMpChannel.RetryPendingAttaches(); }
+                catch (Exception ex) { Main.Log($"[MpChannel] pending attach retry failed: {ex.Message}"); }
                 try { DleMpChannel.SweepClientPapers(); }
                 catch (Exception ex) { Main.Log($"[MpChannel] client paper sweep failed: {ex.Message}"); }
             }
