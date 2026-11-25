@@ -1088,13 +1088,30 @@ namespace DLE.Data
         /// spoken for, so spawner passes must not pack the track (a packed track blocks
         /// the cut's respawn forever, review finding on #141).
         /// </summary>
-        private bool DormantOnTrack(Track t)
+        internal bool DormantOnTrack(Track t)
         {
             var id = t?.ID?.FullDisplayID;
             if (id == null || _dormant.Count == 0) return false;
             foreach (var r in _dormant.Values)
                 if (string.Equals(r.Track, id, StringComparison.Ordinal)) return true;
             return false;
+        }
+
+        /// <summary>Meters of this track the stored cuts on it will need when they wake.
+        /// A livery the game no longer knows counts as nothing rather than blocking the
+        /// track.</summary>
+        internal float DormantLengthOnTrack(Track t)
+        {
+            var id = t?.ID?.FullDisplayID;
+            if (id == null || _dormant.Count == 0) return 0f;
+            var liveries = new List<TrainCarLivery>();
+            foreach (var r in _dormant.Values)
+            {
+                if (r.Livery == null || !string.Equals(r.Track, id, StringComparison.Ordinal)) continue;
+                var l = DV.Globals.G.Types.Liveries.FirstOrDefault(x => x != null && x.name == r.Livery);
+                if (l != null) liveries.Add(l);
+            }
+            return liveries.Count == 0 ? 0f : CarSpawner.Instance.GetTotalCarLiveriesLength(liveries, true);
         }
 
         private Dictionary<string, DormantRecord> _dormant =

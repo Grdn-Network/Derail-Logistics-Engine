@@ -397,11 +397,8 @@ namespace DLE.Jobs
                 .ToList();
             var startTrack = cut[0].logicCar.CurrentTrack;
 
-            // Somewhere to stand at the destination; longest storage track is a safe berth.
-            var destTrack = to.logicStation?.yard?.StorageTracks?
-                .OrderByDescending(t => t.length)
-                .FirstOrDefault();
-            if (destTrack == null) { reason = $"{to.stationInfo.YardID} has no storage track"; return null; }
+            var destTrack = BestBerth(to, cut, out reason);
+            if (destTrack == null) return null;
 
             var logicCars = TrainCar.ExtractLogicCars(cut);
             if (logicCars == null || logicCars.Count == 0) { reason = "car extraction failed"; return null; }
@@ -439,6 +436,52 @@ namespace DLE.Jobs
         }
 
         /// <summary>
+        /// Where a run's cars stand at the destination: the storage track with the most
+        /// free room that fits the whole cut. "Longest track" used to win blind, and
+        /// solid-block packing fills the longest tracks first, so a run could be sent
+        /// onto a track already holding a full block, where its transport task can never
+        /// complete and the cars stay bound. Null with a reason when nothing fits:
+        /// refusing beats paper nobody can finish.
+        /// </summary>
+        private static Track BestBerth(StationController to, List<TrainCar> cut, out string reason)
+        {
+            reason = null;
+            var tracks = to.logicStation?.yard?.StorageTracks;
+            if (tracks == null || tracks.Count == 0)
+            {
+                reason = $"{to.stationInfo.YardID} has no storage track";
+                return null;
+            }
+            float need = CarSpawner.Instance.GetTotalCarLiveriesLength(
+                cut.Select(tc => tc.carLivery).ToList(), true);
+            var organizer = YardTracksOrganizer.Instance;
+            Track best = null;
+            double bestScore = 0;
+            foreach (var t in tracks)
+            {
+                if (t == null) continue;
+                // Vanilla's free space already takes off what stands there and what
+                // other jobs have reserved; a track it doesn't manage falls back to
+                // plain occupancy.
+                double free = organizer != null && organizer.IsTrackManagedByOrganizer(t)
+                    ? organizer.GetFreeSpaceOnTrack(t)
+                    : t.length - t.OccupiedLength;
+                float stored = Data.DleCarPool.Instance.DormantLengthOnTrack(t);
+
+                // Stored cuts wake back onto their saved spot on this track, so their
+                // length counts as taken. A track without any beats one with similar
+                // room, so a crew rarely parks on a spot a stored cut needs.
+                free -= stored;
+                if (free < need + 10.0) continue;
+                double score = stored > 0f ? free - 20.0 : free;
+                if (best == null || score > bestScore) { best = t; bestScore = score; }
+            }
+            if (best == null)
+                reason = $"no storage track at {to.stationInfo.YardID} has room for {cut.Count} car(s) ({need:0} m)";
+            return best;
+        }
+
+        /// <summary>
         /// Logi move from the Job maker (#118): the dispatcher picked EXACT cars, so no
         /// idle-empties search; a zero-pay vanilla EmptyHaul is built over that cut to
         /// any station. Auto-taken by the caller; the director's logistics sweep closes
@@ -457,10 +500,8 @@ namespace DLE.Jobs
             var startTrack = cut[0].logicCar?.CurrentTrack;
             if (startTrack == null) { reason = $"{cut[0].ID} is not standing on a track"; return null; }
 
-            var destTrack = to.logicStation?.yard?.StorageTracks?
-                .OrderByDescending(t => t.length)
-                .FirstOrDefault();
-            if (destTrack == null) { reason = $"{to.stationInfo.YardID} has no storage track"; return null; }
+            var destTrack = BestBerth(to, cut, out reason);
+            if (destTrack == null) return null;
 
             var logicCars = TrainCar.ExtractLogicCars(cut);
             if (logicCars == null || logicCars.Count == 0) { reason = "car extraction failed"; return null; }
