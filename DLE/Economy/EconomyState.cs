@@ -79,6 +79,9 @@ namespace DLE.Economy
         // Returns true when this is a fresh economy that was just seeded (new game).
         public bool Init(SaveGameData saveData, string modPath)
         {
+            // Until Init finishes, the stock in memory is the previous world's or half
+            // built, and saving it would write it over this world's economy.
+            _keepSavedEconomy = true;
             _facilities = RecipeProvider.BuildFacilities();
             RecipeProvider.ApplyOverlay(_facilities, modPath);
             LoadFrom(saveData);
@@ -97,8 +100,16 @@ namespace DLE.Economy
             }
             Main.Log($"[Economy] initialised {_facilities.Count} facilities; " +
                      $"{_stock.Count} have stock.");
+            _keepSavedEconomy = _savedEconomyUnreadable;
             return seeded;
         }
+
+        // True while the economy in this world's save must not be overwritten: from the
+        // start of Init until it finishes, and for the whole session when the saved
+        // economy could not be read (unreadable, or written by a newer DLE). SaveTo then
+        // writes nothing, and the game saves the economy it already holds, unchanged.
+        private bool _keepSavedEconomy = true;
+        private bool _savedEconomyUnreadable;
 
         // Bumped when a new economy generation needs a one-time migration on old saves.
         private const int CurrentGeneration = 3;
@@ -1138,6 +1149,11 @@ namespace DLE.Economy
 
         public void SaveTo(SaveGameData data)
         {
+            if (_keepSavedEconomy)
+            {
+                Main.LogAlways("[Economy] economy not saved: this save's economy did not load, so the save keeps it as it was.");
+                return;
+            }
             var payload = new SaveData
             {
                 SchemaVersion = SchemaVersion,
@@ -1160,16 +1176,24 @@ namespace DLE.Economy
             _imported = new Dictionary<string, Dictionary<CargoType, float>>(StringComparer.Ordinal);
             _reservations = new Dictionary<string, Reservation>(StringComparer.Ordinal);
             _ops.Clear();
+            _savedEconomyUnreadable = false;
             SaveData payload = null;
             try { payload = data.GetObject<SaveData>(SaveKey); }
-            catch (Exception ex) { Main.LogAlways($"[Economy] stock save unreadable, starting empty: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                // A missing key reads as null, not an exception, so this is a payload that
+                // exists and can't be read. It stays in the save untouched (see SaveTo).
+                _savedEconomyUnreadable = true;
+                Main.LogAlways($"[Economy] stock save unreadable ({ex.Message}); running a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
+            }
 
             if (payload?.Stock == null) return;
             if (payload.SchemaVersion > SchemaVersion)
             {
-                // A full stockpile wipe (mod downgrade against a newer save) is not routine
-                // chatter: log it unconditionally so it is never mistaken for corruption.
-                Main.LogAlways($"[Economy] stock schema {payload.SchemaVersion} is newer than {SchemaVersion}; this build cannot read it, starting empty. Do not re-save or the newer economy is lost.");
+                // A mod downgrade against a newer save: the newer economy stays in the save
+                // untouched, so going back to the newer DLE finds it intact.
+                _savedEconomyUnreadable = true;
+                Main.LogAlways($"[Economy] stock schema {payload.SchemaVersion} is newer than {SchemaVersion}; this build cannot read it and runs a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
                 return;
             }
 
