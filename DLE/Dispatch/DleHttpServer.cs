@@ -376,8 +376,26 @@ namespace DLE.Dispatch
                 // 0.8 read-only board: with controls off the AI runs the valley and the
                 // page only watches. One gate here covers every mutating route; hiding
                 // buttons in the page is cosmetic, this is the actual wall.
-                if (method != "GET" && !Main.Settings.BoardControls)
+                // Switch throws are the exception: the bare-bones board keeps that one
+                // lever, behind its own setting, under the same auth as everything above.
+                bool switchThrow = method == "POST" && path.StartsWith("/api/v1/junctions/", StringComparison.Ordinal)
+                                   && path.EndsWith("/throw", StringComparison.Ordinal);
+                if (method != "GET" && !Main.Settings.BoardControls && !(switchThrow && Main.Settings.BoardSwitches))
                 { Json(ctx, 403, new { error = "board is read-only (data display); enable Board controls in mod settings" }); return; }
+                if (switchThrow)
+                {
+                    var raw = path.Substring("/api/v1/junctions/".Length);
+                    raw = raw.Substring(0, raw.Length - "/throw".Length);
+                    if (!int.TryParse(raw, out var jIndex))
+                    { Json(ctx, 400, new { error = "switch index must be a number" }); return; }
+                    ThrowRequest tReq = null;
+                    try { tReq = JsonConvert.DeserializeObject<ThrowRequest>(ReadBody(ctx) ?? ""); } catch { }
+                    _payloadCache.Clear();
+                    var thrown = JunctionBook.Throw(jIndex, tReq?.branch);
+                    if (thrown.Error != null) Json(ctx, thrown.Status, new { error = thrown.Error });
+                    else Json(ctx, 200, thrown.Junction);
+                    return;
+                }
 
                 // Poll payloads cache for 2 seconds AFTER auth: N open board tabs cost
                 // the main thread the same as one (the lag meter priced this per tab).
@@ -1104,6 +1122,7 @@ namespace DLE.Dispatch
         private class LoadRequest { public List<string> cars = null; }
         private class StatusRequest { public string status = null; }
         private class WakeRequest { public string yard = null; }
+        private class ThrowRequest { public int? branch = null; }
 
         /// <summary>
         /// Every freight car in the world with its track and availability, optionally
@@ -1483,6 +1502,7 @@ namespace DLE.Dispatch
             lockEnabled = AssignmentStore.Instance.LockEnabled,
             gameTime = GameTimeText(),
             controls = Main.Settings.BoardControls,
+            switches = Main.Settings.BoardSwitches,
             signatures = Main.Settings.DeskSignatures,
             inboxUnacked = DeskInbox.UnackedCount(),
             stationCount = EconomyState.Instance.Facilities.Count,
