@@ -412,6 +412,14 @@ namespace DLE.Economy
                         Main.LogAlways($"[Economy] ROUTE GAP: no producer routes {machine} to {f.YardId}; the site cannot get replacement machines.");
                 if (f.Catalysts.Count > 0 && !AnyReachable(f.YardId, CatalystCargos(f)))
                     Main.LogAlways($"[Economy] ROUTE GAP: no producer routes any catalyst ({string.Join(", ", f.Catalysts)}) to {f.YardId}.");
+
+                // The other direction: something this station makes that no station on
+                // its routes has a use for stays in its storage and, at a source, stops
+                // production once storage fills. The import hub skips these on its own.
+                if (f.IsImportHub) continue;
+                foreach (var output in f.Outputs.Where(o => !CargoCategories.IsEmptyContainer(o) || f.ConsumesStock))
+                    if (!f.HasTaker(facilities.Values, output))
+                        Main.LogAlways($"[Economy] NO TAKER: nothing on {f.YardId}'s routes uses {output}; it will pile up there. Give a station on its route a recipe, machine or catalyst that uses it, or add a \"routes\" entry.");
             }
         }
 

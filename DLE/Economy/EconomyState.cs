@@ -473,10 +473,13 @@ namespace DLE.Economy
             float gain = exports24 / 24f * t.harborImportFactor * hours;
             ops.ProdCredit = Math.Min(ops.ProdCredit + gain, 6f);
 
+            // Only import what some station has a use for; anything else would sit in
+            // the hub's storage with nowhere to go.
+            var wanted = f.Outputs.Where(c => f.HasTaker(_facilities.Values, c)).ToList();
             var toolMembers = CargoCategories.TryGet("Tools", out var tools)
-                ? tools.Where(c => f.Outputs.Contains(c)).ToList()
+                ? tools.Where(c => wanted.Contains(c)).ToList()
                 : new List<CargoType>();
-            var nonTools = f.Outputs.Where(c => !toolMembers.Contains(c)).ToList();
+            var nonTools = wanted.Where(c => !toolMembers.Contains(c)).ToList();
 
             while (ops.ProdCredit >= 1f)
             {
