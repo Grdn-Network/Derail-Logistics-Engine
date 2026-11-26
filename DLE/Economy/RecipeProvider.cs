@@ -179,15 +179,34 @@ namespace DLE.Economy
             {
                 int was = overlay.configVersion;
                 var backup = $"economy.json.v{was}.bak";
+                var backupPath = Path.Combine(modPath, backup);
+                // The default is staged beside economy.json and read back before the
+                // user's file is touched, so a copy that fails part way (a full disk)
+                // leaves a broken staging file, not a broken economy.json.
+                var staged = path + ".new";
                 try
                 {
-                    File.Copy(path, Path.Combine(modPath, backup), overwrite: true);
-                    File.Copy(defaultPath, path, overwrite: true);
-                    overlay = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(path));
+                    File.Copy(path, backupPath, overwrite: true);
+                    File.Copy(defaultPath, staged, overwrite: true);
+                    var fresh = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(staged));
+                    // A default that still reads as too old would migrate again on the
+                    // next load and overwrite this backup with a copy of itself.
+                    if (fresh == null || fresh.configVersion < required)
+                        throw new InvalidDataException("the copied default did not read back as configVersion " + required);
+                    File.Delete(path);
+                    File.Move(staged, path);
+                    overlay = fresh;
                     Main.LogAlways($"[Economy] economy.json was configVersion {was}, older than the shipped default ({required}); replaced with the default. Your old file is {backup}; port custom edits into the new shape.");
                 }
                 catch (Exception ex)
                 {
+                    // Whichever step failed, economy.json must end up as the user's file.
+                    try
+                    {
+                        if (!File.Exists(path) && File.Exists(backupPath)) File.Copy(backupPath, path);
+                        if (File.Exists(staged)) File.Delete(staged);
+                    }
+                    catch { }
                     Main.LogAlways($"[Economy] could not migrate economy.json ({ex.Message}); running with the old file (configVersion {was}, the default is {required}).");
                 }
             }
