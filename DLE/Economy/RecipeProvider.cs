@@ -18,10 +18,27 @@ namespace DLE.Economy
         public static readonly HashSet<string> ExcludedYards =
             new HashSet<string>(StringComparer.Ordinal) { "MB", "HMB", "MFMB" };
 
-        // The shipped default config's version. A user economy.json below this predates
-        // the machines/catalysts economy and is auto-replaced (with a .bak) because the
-        // old recipe set cannot express the new mechanics.
-        private const int CurrentConfigVersion = 2;
+        // Floor for the config version: anything below 2 predates the machines/catalysts
+        // economy. The real requirement is whatever economy.default.json ships with (see
+        // RequiredConfigVersion), so bumping the default is enough to migrate old files.
+        // A hand-kept constant here fell behind the default once (2 vs 3) and silently
+        // stopped every version 2 file from migrating.
+        private const int MinConfigVersion = 2;
+
+        private static int RequiredConfigVersion(string defaultPath)
+        {
+            if (!File.Exists(defaultPath)) return MinConfigVersion;
+            try
+            {
+                var shipped = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(defaultPath));
+                return Math.Max(MinConfigVersion, shipped?.configVersion ?? 0);
+            }
+            catch (Exception ex)
+            {
+                Main.LogAlways($"[Economy] economy.default.json failed to parse ({ex.Message}); config migration uses version {MinConfigVersion}.");
+                return MinConfigVersion;
+            }
+        }
 
         public static Dictionary<string, FacilityDef> BuildFacilities()
         {
@@ -149,25 +166,24 @@ namespace DLE.Economy
                 return;
             }
 
-            // Config migration (#100): a pre-0.44 file cannot describe machines or
-            // catalysts, so its recipes would leave the new economy half-dead. Back the
-            // user file up and start from the shipped default; hand edits live in .bak.
-            if (overlay != null && overlay.configVersion < CurrentConfigVersion)
+            // Config migration (#100): a file older than the shipped default can't describe
+            // what the current economy needs. Back the user file up and start from the
+            // shipped default; hand edits live in .bak.
+            var defaultPath = Path.Combine(modPath, "economy.default.json");
+            int required = RequiredConfigVersion(defaultPath);
+            if (overlay != null && overlay.configVersion < required && File.Exists(defaultPath))
             {
-                var defaultPath = Path.Combine(modPath, "economy.default.json");
-                if (File.Exists(defaultPath))
+                int was = overlay.configVersion;
+                try
                 {
-                    try
-                    {
-                        File.Copy(path, path + ".bak", overwrite: true);
-                        File.Copy(defaultPath, path, overwrite: true);
-                        overlay = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(path));
-                        Main.LogAlways("[Economy] economy.json predates the 0.44 economy; replaced with the new default. Your old file is economy.json.bak; port custom edits into the new shape.");
-                    }
-                    catch (Exception ex)
-                    {
-                        Main.LogAlways($"[Economy] could not migrate economy.json ({ex.Message}); running with the old file. Machines and catalysts stay off until it carries configVersion {CurrentConfigVersion}.");
-                    }
+                    File.Copy(path, path + ".bak", overwrite: true);
+                    File.Copy(defaultPath, path, overwrite: true);
+                    overlay = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(path));
+                    Main.LogAlways($"[Economy] economy.json was configVersion {was}, older than the shipped default ({required}); replaced with the default. Your old file is economy.json.bak; port custom edits into the new shape.");
+                }
+                catch (Exception ex)
+                {
+                    Main.LogAlways($"[Economy] could not migrate economy.json ({ex.Message}); running with the old file (configVersion {was}, the default is {required}).");
                 }
             }
 
