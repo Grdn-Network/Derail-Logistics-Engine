@@ -279,6 +279,12 @@ namespace DLE.Economy
             // banking carloads that pop out the instant room frees.
             if (GetRoom(f.YardId, default) < 1f) return;
 
+            // A catalyst burns for every hour the site runs, not only on the ticks where
+            // a carload happens to land; otherwise its life stretches with the tick rate.
+            bool catalystActive = EnsureCatalyst(f, ops);
+            if (catalystActive)
+                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
+
             bool machinesOk = MachinesOk(f);
             float rate = t.sourceCarloadsPerGameHour * hours * GlobalBoost
                 * (machinesOk ? 1f : t.crawlFactor);
@@ -298,14 +304,11 @@ namespace DLE.Economy
                 made++;
                 ops.ProdCredit -= 1f;
             }
-            if (made == 0) return; // no production, no wear, no catalyst burn
+            if (made == 0) return; // machines only wear on actual production
 
-            bool catalystActive = EnsureCatalyst(f, ops);
             float wear = made * (catalystActive ? 1f / Math.Max(1f, t.catalystWearFactor) : 1f);
             foreach (var machine in f.Machines)
                 AddMachineWear(f, ops, machine, wear);
-            if (catalystActive)
-                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
         }
 
         private void TickFactory(FacilityDef f, float hours)
@@ -320,24 +323,21 @@ namespace DLE.Economy
             // supply is interrupted and resumes when it returns.
             if (!AnyRunnable(f)) return;
 
-            bool catalystReady = ops.CatalystHoursLeft > 0f || AnyCatalystStock(f);
+            // The batch clock is running, so an active catalyst burns this whole slice.
+            bool catalystActive = EnsureCatalyst(f, ops);
+            if (catalystActive)
+                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
             float speed = t.factoryBatchesPerGameHour * hours * GlobalBoost
-                * (catalystReady ? t.factoryBoostFactor : 1f);
+                * (catalystActive ? t.factoryBoostFactor : 1f);
             ops.BatchCredit = Math.Min(ops.BatchCredit + speed, 3f);
 
-            int ran = 0;
             while (ops.BatchCredit >= 1f)
             {
                 var recipe = NextRunnableRecipe(f, ops);
                 if (recipe == null) break;
                 RunBatch(f, recipe);
                 ops.BatchCredit -= 1f;
-                ran++;
             }
-            if (ran == 0) return;
-
-            if (EnsureCatalyst(f, ops))
-                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
         }
 
         /// <summary>True when at least one recipe has its full inputs and output room
