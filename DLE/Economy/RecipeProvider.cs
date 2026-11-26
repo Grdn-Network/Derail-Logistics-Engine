@@ -20,9 +20,7 @@ namespace DLE.Economy
 
         // Floor for the config version: anything below 2 predates the machines/catalysts
         // economy. The real requirement is whatever economy.default.json ships with (see
-        // RequiredConfigVersion), so bumping the default is enough to migrate old files.
-        // A hand-kept constant here fell behind the default once (2 vs 3) and silently
-        // stopped every version 2 file from migrating.
+        // RequiredConfigVersion), so the code and the shipped default can't drift apart.
         private const int MinConfigVersion = 2;
 
         /// <summary>The version a user economy.json must reach, or 0 (migrate nothing)
@@ -173,18 +171,20 @@ namespace DLE.Economy
 
             // Config migration (#100): a file older than the shipped default can't describe
             // what the current economy needs. Back the user file up and start from the
-            // shipped default; hand edits live in .bak.
+            // shipped default. The backup is named by version, so a second migration
+            // never overwrites the hand edits saved by the first.
             var defaultPath = Path.Combine(modPath, "economy.default.json");
             int required = RequiredConfigVersion(defaultPath);
             if (overlay != null && overlay.configVersion < required)
             {
                 int was = overlay.configVersion;
+                var backup = $"economy.json.v{was}.bak";
                 try
                 {
-                    File.Copy(path, path + ".bak", overwrite: true);
+                    File.Copy(path, Path.Combine(modPath, backup), overwrite: true);
                     File.Copy(defaultPath, path, overwrite: true);
                     overlay = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(path));
-                    Main.LogAlways($"[Economy] economy.json was configVersion {was}, older than the shipped default ({required}); replaced with the default. Your old file is economy.json.bak; port custom edits into the new shape.");
+                    Main.LogAlways($"[Economy] economy.json was configVersion {was}, older than the shipped default ({required}); replaced with the default. Your old file is {backup}; port custom edits into the new shape.");
                 }
                 catch (Exception ex)
                 {
