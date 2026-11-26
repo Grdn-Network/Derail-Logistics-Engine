@@ -21,8 +21,8 @@ Works in single player and multiplayer.
 - Cities and the power plant use up cargo over time, so demand keeps coming
 - The harbor imports goods based on how much you export through it
 - Jobs close when the cargo is unloaded, with no turn-in
-- If the destination is full, the leftover cargo stays on the cars until
-  there's room
+- If the destination is full, the terminal won't unload and the office won't
+  take the booklet. The cargo stays on the cars until there's room.
 - Booklets stay open until someone takes them, even when nobody's at the
   station
 - A dispatch board in the browser with jobs, stock, crews and a live map of

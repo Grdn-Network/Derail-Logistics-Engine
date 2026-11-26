@@ -97,11 +97,10 @@ station stock.
 
 ## Config changes
 
-When `economy.default.json` changes shape, bump its `configVersion` and
-`CurrentConfigVersion` in `RecipeProvider.cs` together. A user's `economy.json` older than
-that gets replaced by the default, and the old file is kept as `economy.json.bak`. The two
-are out of step right now (the file says 3, the code says 2), so a version 2 file never
-migrates.
+When `economy.default.json` changes shape, bump its `configVersion`. `RecipeProvider` reads
+the required version from that file, so nothing in the code needs changing. On load, a
+user's `economy.json` older than the default is replaced by it, and the old file is kept as
+`economy.json.v{N}.bak`. That resets their hand edits, so say so in the release notes.
 
 ## Versions and releases
 
