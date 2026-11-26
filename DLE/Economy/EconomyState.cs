@@ -90,7 +90,10 @@ namespace DLE.Economy
                 // A pre-0.44 world has no machines anywhere: without this one-time grant
                 // every mine, forest and the farm would crawl from the first minute with
                 // a four-haul bootstrap chain between them and full speed.
-                GrantStarterMachines();
+                if (_generation < 2) GrantStarterMachines();
+                // Generation 3: exports leave the import hub instead of being stored there.
+                if (_generation < 3) ClearHubExports();
+                _generation = CurrentGeneration;
             }
             Main.Log($"[Economy] initialised {_facilities.Count} facilities; " +
                      $"{_stock.Count} have stock.");
@@ -98,8 +101,35 @@ namespace DLE.Economy
         }
 
         // Bumped when a new economy generation needs a one-time migration on old saves.
-        private const int CurrentGeneration = 2;
+        private const int CurrentGeneration = 3;
         private int _generation = CurrentGeneration;
+
+        /// <summary>
+        /// Older saves stored every export at the import hub, where it took storage the
+        /// hub needs for imports. Everything delivered there is tracked as imported stock,
+        /// and the hub's own imports aren't, so dropping the imported part removes exactly
+        /// the old exports.
+        /// </summary>
+        private void ClearHubExports()
+        {
+            foreach (var f in _facilities.Values)
+            {
+                if (!f.IsImportHub) continue;
+                if (!_imported.TryGetValue(f.YardId, out var delivered) || !_stock.TryGetValue(f.YardId, out var piles))
+                    continue;
+                float cleared = 0f;
+                foreach (var kv in delivered)
+                {
+                    if (!piles.TryGetValue(kv.Key, out var have)) continue;
+                    float drop = Math.Min(have, kv.Value);
+                    if (have - drop <= 0.001f) piles.Remove(kv.Key); else piles[kv.Key] = have - drop;
+                    cleared += drop;
+                }
+                _imported.Remove(f.YardId);
+                if (cleared > 0f)
+                    Main.LogAlways($"[Economy] {f.YardId}: cleared {cleared:0.#} carloads of old exports from storage; exports now leave on the ships.");
+            }
+        }
 
         private void GrantStarterMachines()
         {
@@ -450,7 +480,7 @@ namespace DLE.Economy
 
             while (ops.ProdCredit >= 1f)
             {
-                if (GetRoom(f.YardId, default) < 1f) break;
+                if (StorageRoom(f.YardId) < 1f) break;
                 CargoType cargo;
                 _importCounter++;
                 if (toolMembers.Count > 0 && t.toolImportRarity > 0 && _importCounter % t.toolImportRarity == 0)
@@ -775,8 +805,16 @@ namespace DLE.Economy
         /// </summary>
         public float GetRoom(string yardId, CargoType cargo)
         {
-            return Math.Max(0f, TotalCapOf(yardId) - TotalStock(yardId));
+            // Exports leave on the ships (OnDelivered), so the import hub never runs out
+            // of room for deliveries. Its storage only holds what it imports.
+            if (_facilities.TryGetValue(yardId, out var f) && f.IsImportHub) return ExportRoom;
+            return StorageRoom(yardId);
         }
+
+        private const float ExportRoom = 100000f;
+
+        /// <summary>Free space in the station's own storage, whatever kind of station it is.</summary>
+        private float StorageRoom(string yardId) => Math.Max(0f, TotalCapOf(yardId) - TotalStock(yardId));
 
         public void Reserve(string jobId, string yardId, CargoType cargo, float amount, bool paid = true)
         {
@@ -879,6 +917,15 @@ namespace DLE.Economy
         public int OnDelivered(string yardId, CargoType cargo, int carloads)
         {
             if (carloads <= 0) return 0;
+            // A delivery to the import hub is an export: it leaves on the ships, so it
+            // is counted and paid but never stored there.
+            if (_facilities.TryGetValue(yardId, out var hub) && hub.IsImportHub)
+            {
+                EconomyHistory.Record("exported", yardId, cargo.ToString(), carloads);
+                _hbExportsByHour[_hourSlot] += carloads;
+                Main.Log($"[Economy] {yardId} exported {carloads} {cargo}.");
+                return carloads;
+            }
             // Epsilon absorbs float drift from fractional recipes; without it 3.9999962
             // room truncated to 3 and ate a real carload.
             int accepted = (int)Math.Min(carloads, GetRoom(yardId, cargo) + 0.001f);
@@ -903,9 +950,6 @@ namespace DLE.Economy
             MarkImported(yardId, cargo, accepted);
             EconomyHistory.Record("delivered", yardId, cargo.ToString(), accepted);
             Main.Log($"[Economy] {yardId} received {accepted}/{carloads} {cargo} (now {GetStock(yardId, cargo):0.#}).");
-            // Exports into the import hub feed the incoming-ship rate (#100).
-            if (_facilities.TryGetValue(yardId, out var f) && f.IsImportHub)
-                _hbExportsByHour[_hourSlot] += accepted;
             Conversion.Current.OnDelivered(this, yardId);
             return accepted;
         }
