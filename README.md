@@ -25,8 +25,8 @@ Works in single player and multiplayer.
   take the booklet. The cargo stays on the cars until there's room.
 - Booklets stay open until someone takes them, even when nobody's at the
   station
-- A dispatch board in the browser with jobs, stock, crews and a live map of
-  the railway
+- A railway map in the browser with trains, signals and switches. Click a
+  switch to throw it.
 - Optional DV Signals support, which adds signals to the map
 
 ## How a job works
@@ -36,8 +36,7 @@ Works in single player and multiplayer.
 3. Load them at the warehouse machine, or park them in the yard for the staff.
 4. Haul them to the destination and unload.
 
-You're paid when the cargo comes off at the destination. Whoever took the
-booklet shows on the board as the crew.
+You're paid when the cargo comes off at the destination.
 
 ## Installation
 
@@ -46,9 +45,10 @@ extract the `DerailLogisticsEngine` folder from the release zip into your
 Derail Valley `Mods` folder. In multiplayer, everyone in the session needs
 DLE installed.
 
-## Dispatch board
+## Railway map
 
-While in game, open `http://127.0.0.1:7246/` on the host PC. To open it from
+While in game, open `http://127.0.0.1:7246/` on the host PC. Drag to move,
+scroll to zoom, and click a switch to throw it. To open the map from
 another PC on your network, set a board password in the mod settings. You can
 change the port there too.
 
@@ -76,7 +76,7 @@ starts with. Each station can override them under `stations.<YARD>`:
 | `routes` | Extra destinations for a cargo, added to the vanilla ones |
 
 The mod settings also have the open booklet limit, the board password and
-port, and verbose logging.
+port, whether the map can throw switches, and verbose logging.
 
 Console commands:
 

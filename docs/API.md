@@ -12,7 +12,8 @@ then need the password, sent as an `X-DLE-Key` header or a `key` query
 parameter. Browser requests coming from another site need it as well.
 
 The board is read-only by default. Anything other than a GET gets a 403
-unless Board controls is turned on in the mod settings.
+unless Board controls is turned on in the mod settings. Switch throws are
+the exception, covered by their own setting.
 
 ## Reading
 
@@ -32,6 +33,14 @@ unless Board controls is turned on in the mod settings.
 | `GET /api/v1/traffic` | Where every car is on the railway |
 | `GET /api/v1/junctions` | Every switch and which way it's set |
 | `GET /api/v1/signals` | Signal states. `available` is false without DV Signals. |
+
+## Throwing switches
+
+`POST /api/v1/junctions/{index}/throw` moves a switch to the next branch, or to
+the one in the body (`{"branch": 1}`). The index is the one `/api/v1/junctions`
+and `/api/v1/trackmap` use. It works with Board controls off as long as Board
+switches is on, which is the default. It answers 409 while a car is standing
+on the switch, and returns the switch's new state otherwise.
 
 ## Changing things
 
