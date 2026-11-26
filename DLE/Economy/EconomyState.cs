@@ -1187,13 +1187,24 @@ namespace DLE.Economy
                 Main.LogAlways($"[Economy] stock save unreadable ({ex.Message}); running a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
             }
 
-            if (payload?.Stock == null) return;
+            // No payload: this world has no economy saved yet (a new game).
+            if (payload == null) return;
+            // Checked before anything else in the payload: a newer schema may rename or
+            // drop fields, and reading one as missing would pass it off as a new game.
             if (payload.SchemaVersion > SchemaVersion)
             {
                 // A mod downgrade against a newer save: the newer economy stays in the save
                 // untouched, so going back to the newer DLE finds it intact.
                 _savedEconomyUnreadable = true;
                 Main.LogAlways($"[Economy] stock schema {payload.SchemaVersion} is newer than {SchemaVersion}; this build cannot read it and runs a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
+                return;
+            }
+            // Every DLE save writes Stock (empty stock is an empty table, never null), so a
+            // payload without it is damaged or foreign: keep it the same way.
+            if (payload.Stock == null)
+            {
+                _savedEconomyUnreadable = true;
+                Main.LogAlways("[Economy] stock save has no Stock table; running a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
                 return;
             }
 
