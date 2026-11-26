@@ -25,18 +25,23 @@ namespace DLE.Economy
         // stopped every version 2 file from migrating.
         private const int MinConfigVersion = 2;
 
+        /// <summary>The version a user economy.json must reach, or 0 (migrate nothing)
+        /// when there's no usable default to migrate to.</summary>
         private static int RequiredConfigVersion(string defaultPath)
         {
-            if (!File.Exists(defaultPath)) return MinConfigVersion;
+            if (!File.Exists(defaultPath)) return 0;
             try
             {
                 var shipped = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(defaultPath));
-                return Math.Max(MinConfigVersion, shipped?.configVersion ?? 0);
+                if (shipped == null) return 0;
+                return Math.Max(MinConfigVersion, shipped.configVersion);
             }
             catch (Exception ex)
             {
-                Main.LogAlways($"[Economy] economy.default.json failed to parse ({ex.Message}); config migration uses version {MinConfigVersion}.");
-                return MinConfigVersion;
+                // Copying an unreadable default over the user's file would leave them
+                // with neither; keep theirs.
+                Main.LogAlways($"[Economy] economy.default.json failed to parse ({ex.Message}); economy.json is left as it is.");
+                return 0;
             }
         }
 
@@ -171,7 +176,7 @@ namespace DLE.Economy
             // shipped default; hand edits live in .bak.
             var defaultPath = Path.Combine(modPath, "economy.default.json");
             int required = RequiredConfigVersion(defaultPath);
-            if (overlay != null && overlay.configVersion < required && File.Exists(defaultPath))
+            if (overlay != null && overlay.configVersion < required)
             {
                 int was = overlay.configVersion;
                 try
