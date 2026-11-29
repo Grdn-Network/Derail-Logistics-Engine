@@ -221,8 +221,9 @@ namespace DLE.Patches
             EconomyState.Instance.ConsumeReservation(job.ID,
                 def.chainData.chainOriginYardId, def.transportedCargo, valid.Count);
 
-            // Cleanup guards: if the job dies with cargo aboard, dump it.
-            job.JobAbandoned += DumpJobCargo;
+            // Cleanup guards: if the job is abandoned, never-loaded supply returns and
+            // cargo aboard is dumped.
+            job.JobAbandoned += SettleAbandoned;
             job.JobCompleted += DumpPlates;
 
             // DVMP never re-sends a job's cars after creation, so DLE clients learn the
@@ -350,6 +351,72 @@ namespace DLE.Patches
                 foreach (var c in wt.cars)
                     seen.Add(c);
             return seen;
+        }
+
+        /// <summary>
+        /// Abandon guard for a haul with cars attached. The attach (or a mixed haul's
+        /// creation) charged the origin for every car up front, so carloads that never
+        /// loaded were only a debit on paper: they return to the origin pile, the rule
+        /// any cancel before loading follows. Cargo that did load is dumped and lost, as
+        /// before. The count runs before the dump empties the cars.
+        /// </summary>
+        internal static void SettleAbandoned(Job job)
+        {
+            try
+            {
+                if (job?.ID != null && Main.IsHostOrSingleplayer() &&
+                    StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(job.ID, out var def) &&
+                    !def.supplySettled)
+                {
+                    def.supplySettled = true;
+                    ReturnNeverLoaded(def, job.ID);
+                }
+            }
+            catch (Exception ex)
+            {
+                Main.LogAlways($"[LoadServicing] {job?.ID}: returning never-loaded supply failed ({ex.GetType().Name}: {ex.Message}); the cargo dump continues.");
+            }
+            DumpJobCargo(job);
+        }
+
+        /// <summary>
+        /// Attached carloads that never loaded go back to the origin. The loaded tallies
+        /// only count up (each load adds one; unloading at the destination never lowers
+        /// them), so attached minus loaded is what never left the pile. The higher of
+        /// the tally and the cars loaded right now is used, so cargo aboard is never
+        /// counted as never loaded. Rider lines were never charged and return nothing.
+        /// </summary>
+        private static void ReturnNeverLoaded(StaticDirectHaulJobDefinition def, string jobId)
+        {
+            var origin = def.chainData?.chainOriginYardId;
+            var cars = def.carsToTransport;
+            if (string.IsNullOrEmpty(origin) || cars == null || cars.Count == 0) return;
+            var econ = EconomyState.Instance;
+            int never = 0;
+            if (def.manifest != null && def.manifest.Count > 0)
+            {
+                foreach (var line in def.manifest)
+                {
+                    if (line.Cargo == CargoType.None || line.CarIds == null) continue;
+                    int aboard = cars.Count(c => c != null && line.CarIds.Contains(c.ID) && c.LoadedCargoAmount > 0f);
+                    int n = Math.Max(0, line.CarIds.Count - Math.Max(line.Loaded, aboard));
+                    if (n == 0) continue;
+                    econ.ReturnSupply(origin, line.Cargo, n, paid: !line.Unpaid);
+                    never += n;
+                }
+            }
+            else
+            {
+                int aboard = cars.Count(c => c != null && c.LoadedCargoAmount > 0f);
+                int n = Math.Max(0, cars.Count - Math.Max(def.loadedCarloads, aboard));
+                if (n > 0)
+                {
+                    econ.ReturnSupply(origin, def.transportedCargo, n, paid: !def.unpaidMove);
+                    never = n;
+                }
+            }
+            if (never > 0)
+                Main.LogAlways($"[LoadServicing] {jobId} abandoned: {never} never-loaded carload(s) go back to {origin}.");
         }
 
         internal static void DumpJobCargo(Job job)

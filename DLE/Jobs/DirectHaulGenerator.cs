@@ -331,7 +331,7 @@ namespace DLE.Jobs
                 var job = def.LiveJob;
                 if (job != null)
                 {
-                    job.JobAbandoned += Patches.DleWarehouseLoadAttachPatch.DumpJobCargo;
+                    job.JobAbandoned += Patches.DleWarehouseLoadAttachPatch.SettleAbandoned;
                     job.JobCompleted += Patches.DleWarehouseLoadAttachPatch.DumpPlates;
                     // The cars are on the job from birth: register the ownership the same
                     // way CommitAttach does, or the pool recovery reads them as jobless
@@ -579,7 +579,7 @@ namespace DLE.Jobs
                 var job = rebuilt.LiveJob;
                 if (job != null)
                 {
-                    job.JobAbandoned += Patches.DleWarehouseLoadAttachPatch.DumpJobCargo;
+                    job.JobAbandoned += Patches.DleWarehouseLoadAttachPatch.SettleAbandoned;
                     job.JobCompleted += Patches.DleWarehouseLoadAttachPatch.DumpPlates;
                     var jm = DV.Utils.SingletonBehaviour<JobsManager>.Instance;
                     if (jm != null) jm.jobToJobCars[job] = new HashSet<Car>(rebuilt.carsToTransport);
@@ -654,7 +654,17 @@ namespace DLE.Jobs
             if (ok)
             {
                 if (StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(jobId, out var rebuilt))
+                {
                     rebuilt.loadedCarloads = loadedCars;
+                    // Cars came back attached: wire the guards CommitAttach wired before
+                    // the save. A carless rebuild gets them when its cars attach.
+                    var job = rebuilt.LiveJob;
+                    if (cars.Count > 0 && job != null)
+                    {
+                        job.JobAbandoned += Patches.DleWarehouseLoadAttachPatch.SettleAbandoned;
+                        job.JobCompleted += Patches.DleWarehouseLoadAttachPatch.DumpPlates;
+                    }
+                }
                 Main.Log($"[DirectHaul] rebuilt {jobId} over {cars.Count} existing car(s)" +
                          (stillNeedsLoad && cars.Count == 0 ? " (carless, awaiting empties)" : "") +
                          (loadedCars > 0 ? $" ({loadedCars} loaded; load step done)" : "") + ".");

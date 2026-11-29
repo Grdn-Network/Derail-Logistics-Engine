@@ -100,6 +100,14 @@ namespace DLE.Jobs
         public int loadedCarloads;
 
         /// <summary>
+        /// Set once a path has handed this haul's charged supply back to the origin (a
+        /// board delete or return). Those paths abandon the job after returning the
+        /// supply, so the abandon guard checks this and does not return the never-loaded
+        /// carloads a second time. Not saved: a reload builds a fresh definition.
+        /// </summary>
+        public bool supplySettled;
+
+        /// <summary>
         /// Car IDs the dispatcher reserved for this haul (plate IDs). Guidance for crews
         /// and preferred by the warehouse attach; not enforced.
         /// </summary>

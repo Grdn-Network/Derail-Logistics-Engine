@@ -20,6 +20,10 @@ namespace DLE.Data
         private const string SaveKey = "DLE_Jobs_v1";
         private const int SchemaVersion = 1;
 
+        // Jobs settled during the current restore, so a job is never settled twice (a
+        // settle that throws part way is not retried by the restore's catch).
+        private static readonly HashSet<string> _settledThisRestore = new HashSet<string>(StringComparer.Ordinal);
+
         [Serializable]
         public class JobSnapshot
         {
@@ -131,6 +135,7 @@ namespace DLE.Data
 
         public static void RestoreFrom(SaveGameData data)
         {
+            _settledThisRestore.Clear();
             SaveData payload = null;
             try { payload = data.GetObject<SaveData>(SaveKey); }
             catch (Exception ex) { Main.LogAlways($"[JobStore] job save unreadable, skipping: {ex.Message}"); }
@@ -158,6 +163,17 @@ namespace DLE.Data
                 catch (Exception ex)
                 {
                     Main.LogAlways($"[JobStore] {snap.JobId}: restore failed ({ex.GetType().Name}: {ex.Message}); skipped.");
+                    // The haul is gone either way: settle it so its cars come free and its
+                    // charged supply returns. Not when the rebuild already registered the
+                    // job (the throw came after it), since that job is live.
+                    if (snap?.JobId != null && !StaticDirectHaulJobDefinition.jobDefinitions.ContainsKey(snap.JobId))
+                    {
+                        try { SettleDropped(snap, byGuid, "the restore threw"); }
+                        catch (Exception settleEx)
+                        {
+                            Main.LogAlways($"[JobStore] {snap.JobId}: settling the dropped haul failed too ({settleEx.GetType().Name}: {settleEx.Message}).");
+                        }
+                    }
                 }
             }
             ReconcileReservations();
@@ -187,19 +203,29 @@ namespace DLE.Data
         /// reason. Surviving cars unload in place and their carloads go back to the origin
         /// pile as the cargo actually aboard, paid or imported as the haul was, and their
         /// plates clear. Carloads on cars that didn't survive the load are lost with them,
-        /// and the log says so. Without this a dropped haul stood loaded, jobless and
+        /// and the log says so. Carloads that never loaded go back too: the attach (or a
+        /// mixed haul's creation) charged the origin for every car, so those were only a
+        /// debit on paper. Without this a dropped haul stood loaded, jobless and
         /// unusable forever while the origin pile stayed short.
         /// </summary>
         private static void SettleDropped(JobSnapshot snap, Dictionary<string, TrainCar> byGuid, string why)
         {
+            if (snap?.JobId == null || !_settledThisRestore.Add(snap.JobId)) return;
             JobUtils.EnsureCounterPast(snap.JobId);
             var econ = Economy.EconomyState.Instance;
             bool originKnown = snap.OriginYardId != null && econ.Facilities.ContainsKey(snap.OriginYardId);
             var back = new Dictionary<(CargoType cargo, bool paid), int>();
-            int survivors = 0, missing = 0;
-            void Settle(IEnumerable<string> guids, bool paid)
+            int survivors = 0, missing = 0, neverLoaded = 0, neverLost = 0;
+            void Add(CargoType cargo, bool paid, int n)
             {
-                if (guids == null) return;
+                back.TryGetValue((cargo, paid), out var have);
+                back[(cargo, paid)] = have + n;
+            }
+            // Unloads one set's surviving cars in place; returns how many carried cargo.
+            int Settle(IEnumerable<string> guids, bool paid)
+            {
+                int aboardHere = 0;
+                if (guids == null) return 0;
                 foreach (var guid in guids)
                 {
                     if (guid == null || !byGuid.TryGetValue(guid, out var tc) || tc == null) { missing++; continue; }
@@ -209,16 +235,41 @@ namespace DLE.Data
                     {
                         var aboard = c.CurrentCargoTypeInCar;
                         c.UnloadCargo(c.LoadedCargoAmount, aboard);
-                        back.TryGetValue((aboard, paid), out var n);
-                        back[(aboard, paid)] = n + 1;
+                        Add(aboard, paid, 1);
+                        aboardHere++;
                     }
                     tc.UpdateJobIdOnCarPlates(string.Empty);
                 }
+                return aboardHere;
+            }
+            // Never loaded = attached minus loaded. The saved tallies only count up (a
+            // load adds one; unloading at the destination never lowers them), so carloads
+            // already unloaded there are not in this count. It comes from the saved
+            // numbers, not the surviving cars: a missing car that never loaded still owes
+            // its debit back. The higher of the tally and the cargo found aboard is used,
+            // so cargo returned by Settle is never counted again.
+            void ReturnNeverLoaded(string cargoName, bool paid, int attached, int loaded, int aboardHere)
+            {
+                int n = Math.Max(0, attached - Math.Max(loaded, aboardHere));
+                if (n == 0) return;
+                if (!Enum.TryParse<CargoType>(cargoName, out var cargo)) { neverLost += n; return; }
+                if (cargo == CargoType.None) return; // rider line: never charged
+                Add(cargo, paid, n);
+                neverLoaded += n;
             }
             if (snap.Lines != null && snap.Lines.Count > 0)
-                foreach (var ls in snap.Lines) Settle(ls.CarGuids, !ls.Unpaid);
+            {
+                foreach (var ls in snap.Lines)
+                {
+                    int aboardHere = Settle(ls.CarGuids, !ls.Unpaid);
+                    ReturnNeverLoaded(ls.Cargo, !ls.Unpaid, ls.CarGuids?.Count ?? 0, ls.Loaded, aboardHere);
+                }
+            }
             else
-                Settle(snap.CarGuids, !snap.UnpaidMove);
+            {
+                int aboardHere = Settle(snap.CarGuids, !snap.UnpaidMove);
+                ReturnNeverLoaded(snap.Cargo, !snap.UnpaidMove, snap.CarGuids?.Count ?? 0, snap.LoadedCarloads, aboardHere);
+            }
 
             float returned = 0f;
             int lostAboard = 0;
@@ -229,9 +280,11 @@ namespace DLE.Data
             }
             Main.LogAlways($"[JobStore] {snap.JobId}: {why}; job dropped." +
                 (survivors > 0 ? $" {survivors} car(s) freed" : "") +
-                (returned > 0f ? $", {returned:0} carload(s) back at {snap.OriginYardId}" : "") +
+                (returned > 0f ? $", {returned:0} carload(s) back at {snap.OriginYardId}" +
+                    (neverLoaded > 0 ? $" ({neverLoaded} never loaded)" : "") : "") +
                 (missing > 0 ? $"; {missing} car(s) missing with any cargo aboard" : "") +
                 (lostAboard > 0 ? $"; {lostAboard} carload(s) lost, {snap.OriginYardId} is no longer a station" : "") +
+                (neverLost > 0 ? $"; {neverLost} never-loaded carload(s) lost, their cargo no longer exists" : "") +
                 ". The crew's booklet is gone.");
         }
 
