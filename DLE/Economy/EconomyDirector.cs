@@ -169,6 +169,7 @@ namespace DLE.Economy
                     var consumers = econ.Facilities.Values
                         .Where(f => f.YardId != producer.YardId && f.CanUnload
                                     && (routes != null ? routes.Contains(f.YardId) : f.Consumes(cargo))
+                                    && f.Accepts(cargo)
                                     && econ.GetRoom(f.YardId, cargo) >= 1f)
                         .Select(f => f.YardId)
                         .ToList();
@@ -446,6 +447,7 @@ namespace DLE.Economy
                 if (f.YardId == producer.YardId) continue;
                 if (!f.CanUnload) continue; // load-only station is never a destination
                 if (routes != null ? !routes.Contains(f.YardId) : !f.Consumes(cargo)) continue;
+                if (!f.Accepts(cargo)) continue; // a route alone isn't a use for it
                 if (econ.GetRoom(f.YardId, cargo) < 1f) continue; // consumer storage is full
 
                 var sc = StationController.GetStationByYardID(f.YardId);

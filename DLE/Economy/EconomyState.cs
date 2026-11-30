@@ -79,6 +79,9 @@ namespace DLE.Economy
         // Returns true when this is a fresh economy that was just seeded (new game).
         public bool Init(SaveGameData saveData, string modPath)
         {
+            // Until Init finishes, the stock in memory is the previous world's or half
+            // built, and saving it would write it over this world's economy.
+            _keepSavedEconomy = true;
             _facilities = RecipeProvider.BuildFacilities();
             RecipeProvider.ApplyOverlay(_facilities, modPath);
             LoadFrom(saveData);
@@ -90,16 +93,54 @@ namespace DLE.Economy
                 // A pre-0.44 world has no machines anywhere: without this one-time grant
                 // every mine, forest and the farm would crawl from the first minute with
                 // a four-haul bootstrap chain between them and full speed.
-                GrantStarterMachines();
+                if (_generation < 2) GrantStarterMachines();
+                // Generation 3: exports leave the import hub instead of being stored there.
+                if (_generation < 3) ClearHubExports();
+                _generation = CurrentGeneration;
             }
             Main.Log($"[Economy] initialised {_facilities.Count} facilities; " +
                      $"{_stock.Count} have stock.");
+            _keepSavedEconomy = _savedEconomyUnreadable;
             return seeded;
         }
 
+        // True while the economy in this world's save must not be overwritten: from the
+        // start of Init until it finishes, and for the whole session when the saved
+        // economy could not be read (unreadable, or written by a newer DLE). SaveTo then
+        // writes nothing, and the game saves the economy it already holds, unchanged.
+        private bool _keepSavedEconomy = true;
+        private bool _savedEconomyUnreadable;
+
         // Bumped when a new economy generation needs a one-time migration on old saves.
-        private const int CurrentGeneration = 2;
+        private const int CurrentGeneration = 3;
         private int _generation = CurrentGeneration;
+
+        /// <summary>
+        /// Older saves stored every export at the import hub, where it took storage the
+        /// hub needs for imports. Everything delivered there is tracked as imported stock,
+        /// and the hub's own imports aren't, so dropping the imported part removes exactly
+        /// the old exports.
+        /// </summary>
+        private void ClearHubExports()
+        {
+            foreach (var f in _facilities.Values)
+            {
+                if (!f.IsImportHub) continue;
+                if (!_imported.TryGetValue(f.YardId, out var delivered) || !_stock.TryGetValue(f.YardId, out var piles))
+                    continue;
+                float cleared = 0f;
+                foreach (var kv in delivered)
+                {
+                    if (!piles.TryGetValue(kv.Key, out var have)) continue;
+                    float drop = Math.Min(have, kv.Value);
+                    if (have - drop <= 0.001f) piles.Remove(kv.Key); else piles[kv.Key] = have - drop;
+                    cleared += drop;
+                }
+                _imported.Remove(f.YardId);
+                if (cleared > 0f)
+                    Main.LogAlways($"[Economy] {f.YardId}: cleared {cleared:0.#} carloads of old exports from storage; exports now leave on the ships.");
+            }
+        }
 
         private void GrantStarterMachines()
         {
@@ -279,6 +320,12 @@ namespace DLE.Economy
             // banking carloads that pop out the instant room frees.
             if (GetRoom(f.YardId, default) < 1f) return;
 
+            // A catalyst burns for every hour the site runs, not only on the ticks where
+            // a carload happens to land; otherwise its life stretches with the tick rate.
+            bool catalystActive = EnsureCatalyst(f, ops);
+            if (catalystActive)
+                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
+
             bool machinesOk = MachinesOk(f);
             float rate = t.sourceCarloadsPerGameHour * hours * GlobalBoost
                 * (machinesOk ? 1f : t.crawlFactor);
@@ -298,14 +345,11 @@ namespace DLE.Economy
                 made++;
                 ops.ProdCredit -= 1f;
             }
-            if (made == 0) return; // no production, no wear, no catalyst burn
+            if (made == 0) return; // machines only wear on actual production
 
-            bool catalystActive = EnsureCatalyst(f, ops);
             float wear = made * (catalystActive ? 1f / Math.Max(1f, t.catalystWearFactor) : 1f);
             foreach (var machine in f.Machines)
                 AddMachineWear(f, ops, machine, wear);
-            if (catalystActive)
-                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
         }
 
         private void TickFactory(FacilityDef f, float hours)
@@ -320,24 +364,21 @@ namespace DLE.Economy
             // supply is interrupted and resumes when it returns.
             if (!AnyRunnable(f)) return;
 
-            bool catalystReady = ops.CatalystHoursLeft > 0f || AnyCatalystStock(f);
+            // The batch clock is running, so an active catalyst burns this whole slice.
+            bool catalystActive = EnsureCatalyst(f, ops);
+            if (catalystActive)
+                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
             float speed = t.factoryBatchesPerGameHour * hours * GlobalBoost
-                * (catalystReady ? t.factoryBoostFactor : 1f);
+                * (catalystActive ? t.factoryBoostFactor : 1f);
             ops.BatchCredit = Math.Min(ops.BatchCredit + speed, 3f);
 
-            int ran = 0;
             while (ops.BatchCredit >= 1f)
             {
                 var recipe = NextRunnableRecipe(f, ops);
                 if (recipe == null) break;
                 RunBatch(f, recipe);
                 ops.BatchCredit -= 1f;
-                ran++;
             }
-            if (ran == 0) return;
-
-            if (EnsureCatalyst(f, ops))
-                ops.CatalystHoursLeft = Math.Max(0f, ops.CatalystHoursLeft - hours);
         }
 
         /// <summary>True when at least one recipe has its full inputs and output room
@@ -443,14 +484,17 @@ namespace DLE.Economy
             float gain = exports24 / 24f * t.harborImportFactor * hours;
             ops.ProdCredit = Math.Min(ops.ProdCredit + gain, 6f);
 
+            // Only import what some station has a use for; anything else would sit in
+            // the hub's storage with nowhere to go.
+            var wanted = f.Outputs.Where(c => f.HasTaker(_facilities.Values, c)).ToList();
             var toolMembers = CargoCategories.TryGet("Tools", out var tools)
-                ? tools.Where(c => f.Outputs.Contains(c)).ToList()
+                ? tools.Where(c => wanted.Contains(c)).ToList()
                 : new List<CargoType>();
-            var nonTools = f.Outputs.Where(c => !toolMembers.Contains(c)).ToList();
+            var nonTools = wanted.Where(c => !toolMembers.Contains(c)).ToList();
 
             while (ops.ProdCredit >= 1f)
             {
-                if (GetRoom(f.YardId, default) < 1f) break;
+                if (StorageRoom(f.YardId) < 1f) break;
                 CargoType cargo;
                 _importCounter++;
                 if (toolMembers.Count > 0 && t.toolImportRarity > 0 && _importCounter % t.toolImportRarity == 0)
@@ -775,8 +819,16 @@ namespace DLE.Economy
         /// </summary>
         public float GetRoom(string yardId, CargoType cargo)
         {
-            return Math.Max(0f, TotalCapOf(yardId) - TotalStock(yardId));
+            // Exports leave on the ships (OnDelivered), so the import hub never runs out
+            // of room for deliveries. Its storage only holds what it imports.
+            if (_facilities.TryGetValue(yardId, out var f) && f.IsImportHub) return ExportRoom;
+            return StorageRoom(yardId);
         }
+
+        private const float ExportRoom = 100000f;
+
+        /// <summary>Free space in the station's own storage, whatever kind of station it is.</summary>
+        private float StorageRoom(string yardId) => Math.Max(0f, TotalCapOf(yardId) - TotalStock(yardId));
 
         public void Reserve(string jobId, string yardId, CargoType cargo, float amount, bool paid = true)
         {
@@ -879,6 +931,15 @@ namespace DLE.Economy
         public int OnDelivered(string yardId, CargoType cargo, int carloads)
         {
             if (carloads <= 0) return 0;
+            // A delivery to the import hub is an export: it leaves on the ships, so it
+            // is counted and paid but never stored there.
+            if (_facilities.TryGetValue(yardId, out var hub) && hub.IsImportHub)
+            {
+                EconomyHistory.Record("exported", yardId, cargo.ToString(), carloads);
+                _hbExportsByHour[_hourSlot] += carloads;
+                Main.Log($"[Economy] {yardId} exported {carloads} {cargo}.");
+                return carloads;
+            }
             // Epsilon absorbs float drift from fractional recipes; without it 3.9999962
             // room truncated to 3 and ate a real carload.
             int accepted = (int)Math.Min(carloads, GetRoom(yardId, cargo) + 0.001f);
@@ -903,9 +964,6 @@ namespace DLE.Economy
             MarkImported(yardId, cargo, accepted);
             EconomyHistory.Record("delivered", yardId, cargo.ToString(), accepted);
             Main.Log($"[Economy] {yardId} received {accepted}/{carloads} {cargo} (now {GetStock(yardId, cargo):0.#}).");
-            // Exports into the import hub feed the incoming-ship rate (#100).
-            if (_facilities.TryGetValue(yardId, out var f) && f.IsImportHub)
-                _hbExportsByHour[_hourSlot] += accepted;
             Conversion.Current.OnDelivered(this, yardId);
             return accepted;
         }
@@ -1091,6 +1149,11 @@ namespace DLE.Economy
 
         public void SaveTo(SaveGameData data)
         {
+            if (_keepSavedEconomy)
+            {
+                Main.LogAlways("[Economy] economy not saved: this save's economy did not load, so the save keeps it as it was.");
+                return;
+            }
             var payload = new SaveData
             {
                 SchemaVersion = SchemaVersion,
@@ -1113,16 +1176,35 @@ namespace DLE.Economy
             _imported = new Dictionary<string, Dictionary<CargoType, float>>(StringComparer.Ordinal);
             _reservations = new Dictionary<string, Reservation>(StringComparer.Ordinal);
             _ops.Clear();
+            _savedEconomyUnreadable = false;
             SaveData payload = null;
             try { payload = data.GetObject<SaveData>(SaveKey); }
-            catch (Exception ex) { Main.LogAlways($"[Economy] stock save unreadable, starting empty: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                // A missing key reads as null, not an exception, so this is a payload that
+                // exists and can't be read. It stays in the save untouched (see SaveTo).
+                _savedEconomyUnreadable = true;
+                Main.LogAlways($"[Economy] stock save unreadable ({ex.Message}); running a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
+            }
 
-            if (payload?.Stock == null) return;
+            // No payload: this world has no economy saved yet (a new game).
+            if (payload == null) return;
+            // Checked before anything else in the payload: a newer schema may rename or
+            // drop fields, and reading one as missing would pass it off as a new game.
             if (payload.SchemaVersion > SchemaVersion)
             {
-                // A full stockpile wipe (mod downgrade against a newer save) is not routine
-                // chatter: log it unconditionally so it is never mistaken for corruption.
-                Main.LogAlways($"[Economy] stock schema {payload.SchemaVersion} is newer than {SchemaVersion}; this build cannot read it, starting empty. Do not re-save or the newer economy is lost.");
+                // A mod downgrade against a newer save: the newer economy stays in the save
+                // untouched, so going back to the newer DLE finds it intact.
+                _savedEconomyUnreadable = true;
+                Main.LogAlways($"[Economy] stock schema {payload.SchemaVersion} is newer than {SchemaVersion}; this build cannot read it and runs a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
+                return;
+            }
+            // Every DLE save writes Stock (empty stock is an empty table, never null), so a
+            // payload without it is damaged or foreign: keep it the same way.
+            if (payload.Stock == null)
+            {
+                _savedEconomyUnreadable = true;
+                Main.LogAlways("[Economy] stock save has no Stock table; running a fresh economy for this session. The saved economy is left as it was, and nothing from this session's economy is saved.");
                 return;
             }
 

@@ -255,6 +255,53 @@ namespace DLE.Economy
         public bool Produces(CargoType cargo) =>
             Outputs.Contains(cargo) || Outputs.Any(o => CargoCategories.SameFamily(o, cargo));
 
+        /// <summary>
+        /// True when this station has a use for the cargo: a recipe input, a required
+        /// machine or a catalyst. Consumers use up anything and the import hub exports
+        /// anything, so both take whatever their routes bring. The director only delivers
+        /// where this holds, so nothing arrives to sit in storage unused.
+        /// </summary>
+        public bool Accepts(CargoType cargo)
+        {
+            if (ConsumesStock || IsImportHub) return true;
+            if (Machines.Any(m => m == cargo || CargoCategories.SameFamily(m, cargo))) return true;
+            foreach (var name in Catalysts)
+            {
+                if (CargoCategories.TryGet(name, out var members))
+                {
+                    if (members.Contains(cargo)) return true;
+                }
+                else if (Enum.TryParse<CargoType>(name, out var c) && (c == cargo || CargoCategories.SameFamily(c, cargo)))
+                    return true;
+            }
+            foreach (var recipe in Recipes)
+                foreach (var stack in recipe.Inputs)
+                {
+                    if (stack.Category != null)
+                    {
+                        if (CargoCategories.TryGet(stack.Category, out var members) && members.Contains(cargo)) return true;
+                    }
+                    else if (stack.Cargo == cargo || CargoCategories.SameFamily(stack.Cargo, cargo))
+                        return true;
+                }
+            return false;
+        }
+
+        /// <summary>Whether any other station could take this station's cargo: on its
+        /// route (or accepting it, when the route table doesn't cover it) and with a use
+        /// for it. The same eligibility the director applies, minus storage room.</summary>
+        public bool HasTaker(IEnumerable<FacilityDef> all, CargoType cargo)
+        {
+            var routes = DestinationsFor(cargo);
+            foreach (var t in all)
+            {
+                if (t.YardId == YardId || !t.CanUnload) continue;
+                if (routes != null ? !routes.Contains(t.YardId) : !t.Consumes(cargo)) continue;
+                if (t.Accepts(cargo)) return true;
+            }
+            return false;
+        }
+
         public bool CanLoad => Role != ServiceRole.Unload;
         public bool CanUnload => Role != ServiceRole.Load;
     }

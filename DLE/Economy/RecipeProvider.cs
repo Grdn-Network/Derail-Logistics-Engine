@@ -18,10 +18,30 @@ namespace DLE.Economy
         public static readonly HashSet<string> ExcludedYards =
             new HashSet<string>(StringComparer.Ordinal) { "MB", "HMB", "MFMB" };
 
-        // The shipped default config's version. A user economy.json below this predates
-        // the machines/catalysts economy and is auto-replaced (with a .bak) because the
-        // old recipe set cannot express the new mechanics.
-        private const int CurrentConfigVersion = 2;
+        // Floor for the config version: anything below 2 predates the machines/catalysts
+        // economy. The real requirement is whatever economy.default.json ships with (see
+        // RequiredConfigVersion), so the code and the shipped default can't drift apart.
+        private const int MinConfigVersion = 2;
+
+        /// <summary>The version a user economy.json must reach, or 0 (migrate nothing)
+        /// when there's no usable default to migrate to.</summary>
+        private static int RequiredConfigVersion(string defaultPath)
+        {
+            if (!File.Exists(defaultPath)) return 0;
+            try
+            {
+                var shipped = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(defaultPath));
+                if (shipped == null) return 0;
+                return Math.Max(MinConfigVersion, shipped.configVersion);
+            }
+            catch (Exception ex)
+            {
+                // Copying an unreadable default over the user's file would leave them
+                // with neither; keep theirs.
+                Main.LogAlways($"[Economy] economy.default.json failed to parse ({ex.Message}); economy.json is left as it is.");
+                return 0;
+            }
+        }
 
         public static Dictionary<string, FacilityDef> BuildFacilities()
         {
@@ -149,25 +169,45 @@ namespace DLE.Economy
                 return;
             }
 
-            // Config migration (#100): a pre-0.44 file cannot describe machines or
-            // catalysts, so its recipes would leave the new economy half-dead. Back the
-            // user file up and start from the shipped default; hand edits live in .bak.
-            if (overlay != null && overlay.configVersion < CurrentConfigVersion)
+            // Config migration (#100): a file older than the shipped default can't describe
+            // what the current economy needs. Back the user file up and start from the
+            // shipped default. The backup is named by version, so a second migration
+            // never overwrites the hand edits saved by the first.
+            var defaultPath = Path.Combine(modPath, "economy.default.json");
+            int required = RequiredConfigVersion(defaultPath);
+            if (overlay != null && overlay.configVersion < required)
             {
-                var defaultPath = Path.Combine(modPath, "economy.default.json");
-                if (File.Exists(defaultPath))
+                int was = overlay.configVersion;
+                var backup = $"economy.json.v{was}.bak";
+                var backupPath = Path.Combine(modPath, backup);
+                // The default is staged beside economy.json and read back before the
+                // user's file is touched, so a copy that fails part way (a full disk)
+                // leaves a broken staging file, not a broken economy.json.
+                var staged = path + ".new";
+                try
                 {
+                    File.Copy(path, backupPath, overwrite: true);
+                    File.Copy(defaultPath, staged, overwrite: true);
+                    var fresh = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(staged));
+                    // A default that still reads as too old would migrate again on the
+                    // next load and overwrite this backup with a copy of itself.
+                    if (fresh == null || fresh.configVersion < required)
+                        throw new InvalidDataException("the copied default did not read back as configVersion " + required);
+                    File.Delete(path);
+                    File.Move(staged, path);
+                    overlay = fresh;
+                    Main.LogAlways($"[Economy] economy.json was configVersion {was}, older than the shipped default ({required}); replaced with the default. Your old file is {backup}; port custom edits into the new shape.");
+                }
+                catch (Exception ex)
+                {
+                    // Whichever step failed, economy.json must end up as the user's file.
                     try
                     {
-                        File.Copy(path, path + ".bak", overwrite: true);
-                        File.Copy(defaultPath, path, overwrite: true);
-                        overlay = JsonConvert.DeserializeObject<EconomyOverlay>(File.ReadAllText(path));
-                        Main.LogAlways("[Economy] economy.json predates the 0.44 economy; replaced with the new default. Your old file is economy.json.bak; port custom edits into the new shape.");
+                        if (!File.Exists(path) && File.Exists(backupPath)) File.Copy(backupPath, path);
+                        if (File.Exists(staged)) File.Delete(staged);
                     }
-                    catch (Exception ex)
-                    {
-                        Main.LogAlways($"[Economy] could not migrate economy.json ({ex.Message}); running with the old file. Machines and catalysts stay off until it carries configVersion {CurrentConfigVersion}.");
-                    }
+                    catch { }
+                    Main.LogAlways($"[Economy] could not migrate economy.json ({ex.Message}); running with the old file (configVersion {was}, the default is {required}).");
                 }
             }
 
@@ -372,6 +412,14 @@ namespace DLE.Economy
                         Main.LogAlways($"[Economy] ROUTE GAP: no producer routes {machine} to {f.YardId}; the site cannot get replacement machines.");
                 if (f.Catalysts.Count > 0 && !AnyReachable(f.YardId, CatalystCargos(f)))
                     Main.LogAlways($"[Economy] ROUTE GAP: no producer routes any catalyst ({string.Join(", ", f.Catalysts)}) to {f.YardId}.");
+
+                // The other direction: something this station makes that no station on
+                // its routes has a use for stays in its storage and, at a source, stops
+                // production once storage fills. The import hub skips these on its own.
+                if (f.IsImportHub) continue;
+                foreach (var output in f.Outputs.Where(o => !CargoCategories.IsEmptyContainer(o) || f.ConsumesStock))
+                    if (!f.HasTaker(facilities.Values, output))
+                        Main.LogAlways($"[Economy] NO TAKER: nothing on {f.YardId}'s routes uses {output}; it will pile up there. Give a station on its route a recipe, machine or catalyst that uses it, or add a \"routes\" entry.");
             }
         }
 
