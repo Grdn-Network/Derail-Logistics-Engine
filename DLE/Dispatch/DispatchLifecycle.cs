@@ -117,6 +117,9 @@ namespace DLE.Dispatch
                         }
                     }
                 }
+                // The never-loaded remainder is settled above; the abandon guard must
+                // not return it again.
+                def.supplySettled = true;
                 try
                 {
                     if (job.State == JobState.InProgress) SingletonBehaviour<JobsManager>.Instance.AbandonJob(job);

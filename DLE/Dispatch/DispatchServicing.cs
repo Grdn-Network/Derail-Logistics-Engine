@@ -183,6 +183,8 @@ namespace DLE.Dispatch
                 returned = cars.Count;
             }
             def.loadedCarloads = 0;
+            // The full debit is back; the abandon below must not return any of it again.
+            def.supplySettled = true;
 
             foreach (var c in cars) c.TrainCar()?.UpdateJobIdOnCarPlates(string.Empty);
             try
