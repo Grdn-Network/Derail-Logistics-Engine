@@ -7,9 +7,9 @@ namespace DLE.Dispatch
     /// <summary>
     /// The switch inventory: every junction on the railway by registry index (the game's
     /// own ordered array, identical on every machine), with live branch state. Pure game
-    /// data: works with no signals mod installed. Dispatcher throws come later and ride
-    /// Junction.Switch, which the Multiplayer mod already syncs; manual lever throws
-    /// reach us through the game's own Switched event, no patching needed.
+    /// data: works with no signals mod installed. Board throws ride Junction.Switch,
+    /// which the Multiplayer mod already syncs; manual lever throws reach us through the
+    /// game's own Switched event, no patching needed.
     /// </summary>
     public static class JunctionBook
     {
@@ -99,5 +99,64 @@ namespace DLE.Dispatch
         }
 
         private static void OnSwitched(Junction.SwitchMode mode, int branch) => Version++;
+
+        public class ThrowResult
+        {
+            public int Status = 200;
+            public string Error;
+            public JunctionInfo Junction;
+        }
+
+        /// <summary>
+        /// Throw a switch from the board: to the given branch, or the next one when none
+        /// is given. Refused while a car stands over it, because moving the points under a
+        /// car derails it. Junction.Switch fires the same Switched event as the lever, so
+        /// the Multiplayer mod relays it to every client.
+        /// </summary>
+        public static ThrowResult Throw(int index, int? branch)
+        {
+            EnsureHooked();
+            if (index < 0 || index >= _junctions.Length || _junctions[index] == null)
+                return new ThrowResult { Status = 404, Error = $"no switch with index {index}" };
+            var j = _junctions[index];
+            var id = j.junctionData.junctionIdLong;
+            int count = j.outBranches?.Count ?? 0;
+            if (count < 2) return new ThrowResult { Status = 409, Error = $"{id} has nowhere else to go" };
+
+            int target = branch ?? (j.selectedBranch + 1) % count;
+            if (target < 0 || target >= count)
+                return new ThrowResult { Status = 400, Error = $"{id} has branches 0 to {count - 1}" };
+
+            if (target != j.selectedBranch)
+            {
+                if (CarOver(j, out var carId))
+                    return new ThrowResult { Status = 409, Error = $"{carId} is standing on {id}" };
+                j.Switch(Junction.SwitchMode.REGULAR, (byte)target);
+                Main.LogAlways($"[Rails] board threw {id} to branch {target}.");
+            }
+            return new ThrowResult { Junction = All().Find(r => r.index == index) };
+        }
+
+        // A car whose body reaches the junction point, with a few metres of margin for
+        // the bogie and coupler overhang.
+        private static bool CarOver(Junction j, out string carId)
+        {
+            carId = null;
+            var pos = j.position;
+            var reg = TrainCarRegistry.Instance;
+            if (reg?.logicCarToTrainCar == null) return false;
+            foreach (var tc in reg.logicCarToTrainCar.Values)
+            {
+                if (tc == null) continue;
+                float half = 10f;
+                try { if (tc.logicCar != null) half = tc.logicCar.length / 2f; } catch { }
+                if (UnityEngine.Vector3.Distance(tc.transform.position, pos) < half + 4f)
+                {
+                    try { carId = tc.ID; } catch { carId = "a car"; }
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 }

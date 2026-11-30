@@ -32,6 +32,11 @@ namespace DLE
         [Draw("Board controls (off = read-only data display)")]
         public bool BoardControls = false;
 
+        // Switches are the one lever the bare-bones board keeps: throw them from the map
+        // even with Board controls off. Same password rules as the rest of the API.
+        [Draw("Board switches (throw switches from the map)")]
+        public bool BoardSwitches = true;
+
         // 0.9 paperwork shipped dark (owner, 2026-10-31): the sign desk has no home
         // until the 0.9 desk UI. Off = hauls skip signatures and play like 0.7.
         [Draw("Desk signatures (0.9 paperwork preview)")]
