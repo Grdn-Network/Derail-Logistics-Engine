@@ -337,6 +337,20 @@ namespace DLE.Data
         /// always. Returns how many SUITABLE cars went live; a blocked parking spot
         /// just means that cut stays stored and the next candidate is tried.
         /// </summary>
+        /// <summary>Stored (dormant) cars at a yard whose livery suits a job, by livery
+        /// NAME like every dormancy comparison. Stored stock is the yard's own fleet,
+        /// asleep: a yard holding enough of it is not starved, it just needs waking.</summary>
+        internal static int DormantSuitableAt(string yardId, HashSet<string> liveryNames)
+        {
+            if (liveryNames == null || liveryNames.Count == 0) return 0;
+            int n = 0;
+            foreach (var r in DleCarPool.Instance.DormantRecords)
+                if (r.Livery != null && liveryNames.Contains(r.Livery)
+                    && string.Equals(r.YardId, yardId, StringComparison.OrdinalIgnoreCase))
+                    n++;
+            return n;
+        }
+
         internal static int WakeSuitableAt(string yardId, HashSet<string> liveryNames, int wanted)
         {
             if (wanted <= 0 || liveryNames == null || liveryNames.Count == 0) return 0;

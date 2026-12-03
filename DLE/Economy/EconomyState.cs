@@ -858,12 +858,16 @@ namespace DLE.Economy
         /// it left. Paid lines return as local product; unpaid lines return as imported,
         /// so a round trip can never launder imported goods into paid stock.
         /// </summary>
-        public void ReturnSupply(string yardId, CargoType cargo, float amount, bool paid)
+        public float ReturnSupply(string yardId, CargoType cargo, float amount, bool paid)
         {
-            if (amount <= 0f) return;
-            Credit(yardId, cargo, amount);
-            if (!paid) MarkImported(yardId, cargo, amount);
-            Main.LogAlways($"[Economy] {yardId} took back {amount:0.#} {cargo} from a returned haul{(paid ? "" : " (imported)")}.");
+            if (amount <= 0f) return 0f;
+            float stored = Credit(yardId, cargo, amount);
+            if (!paid && stored > 0f) MarkImported(yardId, cargo, stored);
+            if (stored + 0.001f < amount)
+                Main.LogAlways($"[Economy] {yardId} took back only {stored:0.#} of {amount:0.#} {cargo} from a returned haul{(paid ? "" : " (imported)")}: storage is full, {amount - stored:0.#} carload(s) LOST.");
+            else
+                Main.LogAlways($"[Economy] {yardId} took back {amount:0.#} {cargo} from a returned haul{(paid ? "" : " (imported)")}.");
+            return stored;
         }
 
         /// <summary>
@@ -906,7 +910,9 @@ namespace DLE.Economy
             return accepted;
         }
 
-        public void Credit(string yardId, CargoType cargo, float amount)
+        /// <summary>Returns what was actually stored, so a caller returning real
+        /// carloads can say out loud when a full station dropped some.</summary>
+        public float Credit(string yardId, CargoType cargo, float amount)
         {
             // No canonicalisation: the brand that arrived is the brand that is stored.
             if (!_stock.TryGetValue(yardId, out var m))
@@ -914,8 +920,10 @@ namespace DLE.Economy
             // Clamp against the SHARED total (#92): whatever exceeds the station's free
             // space is dropped, exactly as the old per-cargo clamp dropped overflow.
             float room = Math.Max(0f, TotalCapOf(yardId) - TotalStock(yardId));
+            float stored = Math.Min(amount, room);
             m.TryGetValue(cargo, out var cur);
-            m[cargo] = cur + Math.Min(amount, room);
+            m[cargo] = cur + stored;
+            return stored;
         }
 
         private void Consume(string yardId, CargoType cargo, float amount,

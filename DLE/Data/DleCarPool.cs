@@ -1102,7 +1102,7 @@ namespace DLE.Data
         /// spoken for, so spawner passes must not pack the track (a packed track blocks
         /// the cut's respawn forever, review finding on #141).
         /// </summary>
-        private bool DormantOnTrack(Track t)
+        internal bool DormantOnTrack(Track t)
         {
             var id = t?.ID?.FullDisplayID;
             if (id == null || _dormant.Count == 0) return false;

@@ -165,6 +165,30 @@ namespace DLE.Patches
             return string.Empty;
         }
 
+        /// <summary>Display track of the first booklet car that is a real car standing
+        /// in this world ("?" placeholders and cars not found are skipped); empty when
+        /// none is. One registry pass per render, which happens only on print.</summary>
+        private static string TrackOfFirstRealCar(List<Car_data> cars)
+        {
+            if (cars == null || cars.Count == 0) return string.Empty;
+            var want = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var cd in cars)
+                if (!string.IsNullOrEmpty(cd?.ID) && cd.ID != "?") want.Add(cd.ID);
+            if (want.Count == 0) return string.Empty;
+            try
+            {
+                foreach (var kv in TrainCarRegistry.Instance.logicCarToTrainCar)
+                {
+                    var c = kv.Key;
+                    if (c?.ID == null || !want.Contains(c.ID)) continue;
+                    var tid = c.CurrentTrack?.ID?.FullDisplayID;
+                    if (!string.IsNullOrEmpty(tid)) return tid;
+                }
+            }
+            catch { }
+            return string.Empty;
+        }
+
         /// <summary>
         /// Format the stat strings the same way the vanilla transport booklet does,
         /// using DV's own helpers in DV.Booklets.C.
@@ -235,9 +259,13 @@ namespace DLE.Patches
             }
             else
             {
-                pickup = string.IsNullOrEmpty(defForTrack?.spawnTrackDisplay)
-                    ? string.Empty
-                    : $" Cars on track {defForTrack.spawnTrackDisplay}.";
+                // The definition is host state, so a DVMP client (most crews, now that
+                // every player runs DLE) has no spawn track to print. The cars are real
+                // on every machine, though, and a director haul is one cut on one
+                // track: read the track off the first real car.
+                var track = defForTrack?.spawnTrackDisplay;
+                if (string.IsNullOrEmpty(track)) track = TrackOfFirstRealCar(cars);
+                pickup = string.IsNullOrEmpty(track) ? string.Empty : $" Cars on track {track}.";
             }
 
             return new FrontPageTemplatePaperData(

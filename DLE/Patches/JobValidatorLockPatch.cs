@@ -92,7 +92,7 @@ namespace DLE.Patches
                 if (!StaticDirectHaulJobDefinition.jobDefinitions.TryGetValue(__state, out var def)) return;
                 if (def.LiveJob == null || def.LiveJob.State != DV.ThingTypes.JobState.InProgress) return;
                 if (AssignmentStore.Instance.Get(__state) != null) return;
-                if (DispatchFax.MpApiPlayerNames() == null) return; // singleplayer
+                if (!Main.IsMultiplayerSession()) return; // singleplayer, DVMP's local server included
                 var taker = DispatchFax.NearestPlayerName(__instance.transform.position, 10f,
                     out var runnerUp, out var margin);
                 if (taker == null)

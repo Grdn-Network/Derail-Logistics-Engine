@@ -130,14 +130,14 @@ namespace DLE.Economy
                         continue;
                     }
                     var standing = Data.DleCarPool.CollectIdleEmpties(producerSc, loadable, int.MaxValue);
+                    // Dormancy records store the livery's asset NAME (the codebase's
+                    // comparison convention), never its id.
+                    var liveryNames = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var t in loadable)
+                        if (t.liveries != null)
+                            foreach (var l in t.liveries) liveryNames.Add(l.name);
                     if (standing.Count < carCount && WakeCooldownOver(producer.YardId, listed))
                     {
-                        // Dormancy records store the livery's asset NAME (the codebase's
-                        // comparison convention), never its id.
-                        var liveryNames = new HashSet<string>(StringComparer.Ordinal);
-                        foreach (var t in loadable)
-                            if (t.liveries != null)
-                                foreach (var l in t.liveries) liveryNames.Add(l.name);
                         // The cooldown stamps on ATTEMPT, not success: a yard whose
                         // stored cuts wake but still cannot make a minimum haul (tracks
                         // too fragmented) must not respawn and re-store the same cut on
@@ -160,9 +160,12 @@ namespace DLE.Economy
                         Main.Log($"[Director] skip {producer.YardId} {cargo}: best track holds {cut.Count} of {standing.Count} idle suitable car(s) (auto hauls start at {min}).");
                         // Starved means the YARD is short, not one track: a yard with
                         // plenty of cars spread thin needs shunting, which is crew work,
-                        // not an import that drains a genuine donor.
-                        if (standing.Count < min)
-                            starved.Add((producer, cargo, loadable, carCount - standing.Count));
+                        // not an import that drains a genuine donor. Stored cars count
+                        // too: a far yard whose fleet is merely asleep wakes its own,
+                        // and importing would pull cars away from where players work.
+                        int stored = Data.CarDormancy.DormantSuitableAt(producer.YardId, liveryNames);
+                        if (standing.Count + stored < min)
+                            starved.Add((producer, cargo, loadable, carCount - standing.Count - stored));
                         continue;
                     }
 
@@ -188,12 +191,52 @@ namespace DLE.Economy
             return false;
         }
 
-        // One return-run attempt per starved yard per window, success or not: posting
-        // paper is cheap but a refused create every tick is log spam, and a completed
-        // run needs time to be driven before the yard deserves another.
+        // One return-run attempt per starved yard per window, success or not: a refused
+        // create every tick is log spam and a full-map donor scan. The window only
+        // paces ATTEMPTS; an open run to the yard is what blocks a second one.
         private static readonly Dictionary<string, float> _logiTried =
             new Dictionary<string, float>(StringComparer.Ordinal);
         private const float LogiCooldownSeconds = 900f;
+
+        /// <summary>Both cooldown ledgers are wall-clock state about ONE world: a
+        /// reload or a different save must start clean, or a stamp from a world that
+        /// no longer exists suppresses the new world's first wake or return run.</summary>
+        internal static void ResetWorldState()
+        {
+            _wakeTried.Clear();
+            _logiTried.Clear();
+        }
+
+        /// <summary>A zero-pay empty haul: what every DLE logistics run and return run
+        /// is. Vanilla's own empty hauls pay, so the wage tells them apart.</summary>
+        internal static bool IsZeroPayRun(DV.Logic.Job.Job job) =>
+            job != null && job.jobType == JobType.EmptyHaul && job.GetBasePaymentForTheJob() <= 0.01f;
+
+        /// <summary>Is a zero-pay run already bound for this yard, open or underway?
+        /// Its cars are on the job (so they count nowhere as idle) and the yard stays
+        /// starved until they arrive, which is exactly when a clock alone would post a
+        /// duplicate, and a relaunch empties the clock entirely.</summary>
+        private static bool RunAlreadyBoundFor(string yardId)
+        {
+            if (StationController.allStations == null) return false;
+            foreach (var sc in StationController.allStations)
+            {
+                var st = sc?.logicStation;
+                if (st == null) continue;
+                foreach (var list in new[] { st.availableJobs, st.takenJobs })
+                {
+                    if (list == null) continue;
+                    foreach (var job in list)
+                    {
+                        if (!IsZeroPayRun(job)) continue;
+                        if (job.State != JobState.Available && job.State != JobState.InProgress) continue;
+                        if (string.Equals(job.chainData?.chainDestinationYardId, yardId, StringComparison.Ordinal))
+                            return true;
+                    }
+                }
+            }
+            return false;
+        }
 
         private static bool TryCreateReturnRun(
             List<(FacilityDef producer, CargoType cargo, List<TrainCarType_v2> loadable, int deficit)> starved)
@@ -207,6 +250,7 @@ namespace DLE.Economy
                     && UnityEngine.Time.realtimeSinceStartup - at < LogiCooldownSeconds) continue;
                 var destSc = StationController.GetStationByYardID(need.producer.YardId);
                 if (destSc == null) continue;
+                if (RunAlreadyBoundFor(need.producer.YardId)) continue; // help is on its way
                 // The attempt is now spent, found or not: a map-short steady state must
                 // not rescan every yard's every track on every tick forever.
                 _logiTried[need.producer.YardId] = UnityEngine.Time.realtimeSinceStartup;

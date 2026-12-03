@@ -516,11 +516,8 @@ namespace DLE.Jobs
             }
             var startTrack = cut[0].logicCar.CurrentTrack;
 
-            // Somewhere to stand at the destination; longest storage track is a safe berth.
-            var destTrack = to.logicStation?.yard?.StorageTracks?
-                .OrderByDescending(t => t.length)
-                .FirstOrDefault();
-            if (destTrack == null) { reason = $"{to.stationInfo.YardID} has no storage track"; return null; }
+            var destTrack = BestBerth(to, cut, out reason);
+            if (destTrack == null) return null;
 
             var logicCars = TrainCar.ExtractLogicCars(cut);
             if (logicCars == null || logicCars.Count == 0) { reason = "car extraction failed"; return null; }
@@ -576,10 +573,8 @@ namespace DLE.Jobs
             var startTrack = cut[0].logicCar?.CurrentTrack;
             if (startTrack == null) { reason = $"{cut[0].ID} is not standing on a track"; return null; }
 
-            var destTrack = to.logicStation?.yard?.StorageTracks?
-                .OrderByDescending(t => t.length)
-                .FirstOrDefault();
-            if (destTrack == null) { reason = $"{to.stationInfo.YardID} has no storage track"; return null; }
+            var destTrack = BestBerth(to, cut, out reason);
+            if (destTrack == null) return null;
 
             var logicCars = TrainCar.ExtractLogicCars(cut);
             if (logicCars == null || logicCars.Count == 0) { reason = "car extraction failed"; return null; }
@@ -608,6 +603,40 @@ namespace DLE.Jobs
                            $"{from.stationInfo.YardID} -> {to.stationInfo.YardID} " +
                            $"(closes on arrival at {destTrack.ID?.FullDisplayID}).");
             return jobId;
+        }
+
+        /// <summary>
+        /// Where a run's cars stand at the destination: the storage track with the most
+        /// free length that fits the whole cut. "Longest track" used to win blind, and
+        /// solid-block packing fills producers' longest tracks first, so a run could be
+        /// sent onto a track already holding a full block, where its transport task can
+        /// never complete and the cars stay bound. Tracks holding stored (dormant) cuts
+        /// are never a berth: parking on them blocks those cuts from ever waking.
+        /// Null with a reason when nothing fits; refusing beats unfinishable paper.
+        /// </summary>
+        private static DV.Logic.Job.Track BestBerth(StationController to, List<TrainCar> cut, out string reason)
+        {
+            reason = null;
+            var tracks = to.logicStation?.yard?.StorageTracks;
+            if (tracks == null || tracks.Count == 0)
+            {
+                reason = $"{to.stationInfo.YardID} has no storage track";
+                return null;
+            }
+            float need = CarSpawner.Instance.GetTotalCarLiveriesLength(
+                cut.Select(tc => tc.carLivery).ToList(), true);
+            DV.Logic.Job.Track best = null;
+            double bestFree = 0;
+            foreach (var t in tracks)
+            {
+                if (t == null || Data.DleCarPool.Instance.DormantOnTrack(t)) continue;
+                double free = t.length - t.OccupiedLength;
+                if (free < need + 10.0) continue;
+                if (best == null || free > bestFree) { best = t; bestFree = free; }
+            }
+            if (best == null)
+                reason = $"no storage track at {to.stationInfo.YardID} has room for {cut.Count} car(s) ({need:0} m)";
+            return best;
         }
 
         /// <summary>

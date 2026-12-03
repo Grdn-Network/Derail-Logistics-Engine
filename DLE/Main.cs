@@ -270,6 +270,19 @@ namespace DLE
         }
 
         /// <summary>
+        /// True only inside a real DVMP session, host or client. DVMP runs a local
+        /// server even in singleplayer, so "an MPAPI player list exists" does not mean
+        /// multiplayer; DVMP's own IsSinglePlayer flag does.
+        /// </summary>
+        public static bool IsMultiplayerSession()
+        {
+            ResolveDvmpApi();
+            if (_mpApiInstance == null) return false;
+            try { return !(bool)(_isSinglePlayerProp?.GetValue(_mpApiInstance) ?? true); }
+            catch { return false; }
+        }
+
+        /// <summary>
         /// Locate DVMP's MultiplayerAPI assembly in the AppDomain and cache reflection
         /// handles for IsHost and IsSinglePlayer. Also registers this mod as required on
         /// host AND clients (#133): dv-mp refuses DLE-less joins instead of NRE-ing on

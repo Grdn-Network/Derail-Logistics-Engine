@@ -58,6 +58,7 @@ namespace DLE.Economy
             Data.DleCarPool.SweepInFlight = false;
             GameClock.Reset();
             Data.CarDormancy.Reset();
+            EconomyDirector.ResetWorldState();
             StartCoroutine(TickLoop());
             StartCoroutine(OverviewSweepLoop());
             StartCoroutine(Data.CarDormancy.SweepLoop(() => IsStale()));
@@ -110,6 +111,9 @@ namespace DLE.Economy
 
                 try { AutoCloseLogiRuns(); }
                 catch (System.Exception ex) { Main.LogAlways($"[Director] logistics sweep failed: {ex.GetType().Name}: {ex.Message}"); }
+
+                try { AutoCloseReturnRuns(); }
+                catch (System.Exception ex) { Main.LogAlways($"[Director] return-run sweep failed: {ex.GetType().Name}: {ex.Message}"); }
                 // (The interlocking auto-release tick lived here until the Clearance
                 // strip, #224; roads return RD-style in 0.9.)
             }
@@ -180,6 +184,40 @@ namespace DLE.Economy
                     Dispatch.LogisticsBoard.Instance.SetStatus(order.Id, "Done");
                     Main.LogAlways($"[Logistics] {order.Id} ({order.JobId}) arrived; run closed automatically.");
                 }
+            }
+        }
+
+        /// <summary>
+        /// The director's return runs close themselves on arrival exactly like board
+        /// runs do, but they are not board orders, so the sweep above never sees them.
+        /// A zero-pay booklet gives a crew no reason to walk to a validator, and an
+        /// undriven turn-in kept the delivered empties bound to the job: the yard they
+        /// were sent to save stayed starved with its rescue standing in it. Taken runs
+        /// whose tasks all read Done (vanilla's own tick updates them) complete here.
+        /// Board orders are left to the sweep above, which also marks the order Done.
+        /// </summary>
+        private static void AutoCloseReturnRuns()
+        {
+            var jobsManager = DV.Utils.SingletonBehaviour<DV.Logic.Job.JobsManager>.Instance;
+            if (jobsManager == null || jobsManager.currentJobs == null || jobsManager.currentJobs.Count == 0) return;
+            System.Collections.Generic.HashSet<string> boardRuns = null;
+            // A copy: completing a job removes it from currentJobs mid-walk.
+            foreach (var job in new System.Collections.Generic.List<DV.Logic.Job.Job>(jobsManager.currentJobs))
+            {
+                if (!EconomyDirector.IsZeroPayRun(job) || job.State != DV.ThingTypes.JobState.InProgress) continue;
+                if (boardRuns == null)
+                {
+                    boardRuns = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+                    foreach (var order in Dispatch.LogisticsBoard.Instance.All)
+                        if (!string.IsNullOrEmpty(order.JobId)) boardRuns.Add(order.JobId);
+                }
+                if (boardRuns.Contains(job.ID)) continue;
+                bool allDone = true;
+                foreach (var t in job.tasks)
+                    if (t.state != DV.Logic.Job.TaskState.Done) { allDone = false; break; }
+                if (!allDone) continue;
+                if (jobsManager.TryToCompleteAJob(job) == DV.ThingTypes.JobState.Completed)
+                    Main.LogAlways($"[Director] return run {job.ID} arrived at {job.chainData?.chainDestinationYardId}; closed automatically, cars free.");
             }
         }
 
